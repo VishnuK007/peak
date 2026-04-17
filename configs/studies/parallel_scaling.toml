@@ -28,23 +28,23 @@ selection_metric = "speedup"
 [[variants]]
 name = "parallel_1"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 parallel_trajectories = 1
 
 [[variants]]
 name = "parallel_3"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 parallel_trajectories = 3
 
 [[variants]]
 name = "parallel_5"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 parallel_trajectories = 5
 
 [[variants]]
 name = "parallel_10"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 parallel_trajectories = 10

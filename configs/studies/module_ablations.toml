@@ -28,7 +28,7 @@ selection_metric = "speedup"
 [[variants]]
 name = "baseline_direct"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 max_iterations = 1
 use_knowledge_injection = false
 use_one_shot = false
@@ -37,7 +37,7 @@ use_optimizer = false
 [[variants]]
 name = "knowledge_only"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 use_knowledge_injection = true
 use_one_shot = false
 use_optimizer = false
@@ -45,7 +45,7 @@ use_optimizer = false
 [[variants]]
 name = "knowledge_plus_one_shot"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 use_knowledge_injection = true
 use_one_shot = true
 use_optimizer = false
@@ -53,7 +53,7 @@ use_optimizer = false
 [[variants]]
 name = "full_peak"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 use_knowledge_injection = true
 use_one_shot = true
 use_optimizer = true

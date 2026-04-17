@@ -27,23 +27,23 @@ selection_metric = "speedup"
 [[variants]]
 name = "iter_1"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 max_iterations = 1
 
 [[variants]]
 name = "iter_3"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 max_iterations = 3
 
 [[variants]]
 name = "iter_6"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 max_iterations = 6
 
 [[variants]]
 name = "iter_10"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 max_iterations = 10

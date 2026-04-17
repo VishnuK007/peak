@@ -38,9 +38,9 @@ reasoning_effort = "medium"
 [[variants]]
 name = "gpt_5_4_direct"
 model = "gpt-5.4"
-reasoning_effort = "high"
+reasoning_effort = "medium"
 
 [[variants]]
 name = "gpt_5_3_codex_direct"
 model = "gpt-5.3-codex"
-reasoning_effort = "high"
+reasoning_effort = "medium"
