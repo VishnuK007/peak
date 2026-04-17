@@ -57,13 +57,18 @@ def _select_best_records(trajectories: list[TrajectoryResult], metric: str) -> t
 class PeakStudyRunner:
     def __init__(self, study: StudyConfig):
         self.study = study
-        self.client = OpenAIResponsesClient(
-            OpenAIClientConfig(
-                api_key_env=study.model_defaults.api_key_env,
-                base_url=study.model_defaults.base_url,
-                timeout_seconds=study.model_defaults.timeout_seconds,
+        self.client: OpenAIResponsesClient | None = None
+
+    def _get_client(self) -> OpenAIResponsesClient:
+        if self.client is None:
+            self.client = OpenAIResponsesClient(
+                OpenAIClientConfig(
+                    api_key_env=self.study.model_defaults.api_key_env,
+                    base_url=self.study.model_defaults.base_url,
+                    timeout_seconds=self.study.model_defaults.timeout_seconds,
+                )
             )
-        )
+        return self.client
 
     def run(self) -> dict[str, dict[str, list[CaseRunResult]]]:
         results: dict[str, dict[str, list[CaseRunResult]]] = {}
@@ -83,8 +88,9 @@ class PeakStudyRunner:
         else:
             status(
                 "No usable CUDA GPU detected locally. "
-                f"Benchmark evaluations will be skipped. Reason: {gpu_reason}"
+                f"The study will be recorded as skipped without any OpenAI API calls. Reason: {gpu_reason}"
             )
+            return self._record_gpu_skipped_run(run_root, gpu_reason or "No usable CUDA GPU detected.")
 
         for suite in self.study.suites:
             status(f"Preparing suite '{suite.name}' from repository {suite.repo_path}")
@@ -215,7 +221,7 @@ class PeakStudyRunner:
                             else ""
                         )
                     )
-                    response = self.client.generate(
+                    response = self._get_client().generate(
                         model=variant.model,
                         system_prompt=system_prompt,
                         user_prompt=user_prompt,
@@ -314,4 +320,82 @@ class PeakStudyRunner:
             f"Case '{case.display_name}' complete. Best trajectory={selected_trajectory}, "
             f"best iteration={selected_iteration}. Wrote {case_root / 'case_result.json'}"
         )
+        return result
+
+    def _record_gpu_skipped_run(self, run_root: Path, reason: str) -> dict[str, dict[str, list[CaseRunResult]]]:
+        results: dict[str, dict[str, list[CaseRunResult]]] = {}
+        for suite in self.study.suites:
+            status(f"Preparing skipped results for suite '{suite.name}'")
+            adapter = build_adapter(suite)
+            results[suite.name] = {}
+            cases = adapter.discover_cases()
+            for variant in self.study.variants:
+                variant_results: list[CaseRunResult] = []
+                for case in cases:
+                    variant_results.append(self._build_skipped_case_result(suite, variant, case, run_root, reason))
+                results[suite.name][variant.name] = variant_results
+                status(
+                    f"Recorded {len(variant_results)} skipped case(s) for variant "
+                    f"'{variant.name}' on suite '{suite.name}'"
+                )
+        return results
+
+    def _build_skipped_case_result(
+        self,
+        suite: SuiteConfig,
+        variant: VariantConfig,
+        case,
+        run_root: Path,
+        reason: str,
+    ) -> CaseRunResult:
+        case_root = ensure_dir(
+            run_root / suite.name / variant.name / sanitize_name(case.case_id + "_" + case.display_name)
+        )
+        traj_root = ensure_dir(case_root / "trajectory_00")
+        prompt_path = traj_root / "iter_000_skipped_no_gpu_prompt.txt"
+        response_path = traj_root / "iter_000_skipped_no_gpu_response.json"
+        candidate_path = traj_root / "iter_000_skipped_no_gpu.py"
+        evaluation_path = traj_root / "iter_000_skipped_no_gpu_eval.json"
+
+        write_text(prompt_path, "Generation skipped because no usable CUDA GPU was detected.")
+        dump_json(
+            response_path,
+            {"skipped": True, "reason": reason, "message": "No OpenAI API call was made."},
+        )
+        write_text(candidate_path, f"# Skipped: no usable CUDA GPU detected.\n# Reason: {reason}\n")
+        evaluation = EvaluationResult(
+            ok=False,
+            compiled=False,
+            correctness=False,
+            skipped=True,
+            skip_reason=reason,
+            error_type="skipped_no_gpu",
+            error_message=reason,
+            raw={"ok": False, "skipped": True, "skip_reason": reason},
+        )
+        dump_json(evaluation_path, asdict(evaluation))
+
+        record = IterationRecord(
+            iteration=0,
+            action="skipped_no_gpu",
+            prompt_path=prompt_path,
+            response_path=response_path,
+            candidate_path=candidate_path,
+            evaluation_path=evaluation_path,
+            evaluation=evaluation,
+        )
+        trajectory = TrajectoryResult(
+            trajectory_index=0,
+            records=[record],
+            selected_iteration=0,
+        )
+        result = CaseRunResult(
+            case=case,
+            variant_name=variant.name,
+            trajectories=[trajectory],
+            selected_trajectory=0,
+            selected_iteration=0,
+            output_dir=case_root,
+        )
+        dump_json(case_root / "case_result.json", asdict(result))
         return result
