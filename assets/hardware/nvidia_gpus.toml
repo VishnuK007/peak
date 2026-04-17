@@ -1,0 +1,29 @@
+[gpus.H100]
+architecture = "Hopper"
+notes = [
+  "Assume Tensor Core heavy workloads benefit from larger tiles only if occupancy remains healthy.",
+  "Hopper-class kernels often reward careful pipeline staging and memory traffic reduction.",
+  "Do not assume one tile shape is optimal across all matrix aspect ratios."
+]
+
+[gpus.H200]
+architecture = "Hopper"
+notes = [
+  "Bias toward bandwidth-aware kernels for memory-heavy operators.",
+  "Retain shape adaptability instead of over-specializing to a single benchmark input."
+]
+
+[gpus.A100]
+architecture = "Ampere"
+notes = [
+  "Ampere rewards coalesced access patterns and launch settings that avoid register spill.",
+  "Prefer simpler kernels over over-engineered staging when arithmetic intensity is low."
+]
+
+[gpus.L40S]
+architecture = "Ada"
+notes = [
+  "Optimize for balanced occupancy and memory efficiency rather than maximal tile sizes.",
+  "Shape-robust kernels are usually safer than narrow specializations on mixed workloads."
+]
+

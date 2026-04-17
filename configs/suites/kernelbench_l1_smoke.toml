@@ -1,0 +1,11 @@
+[suite]
+name = "kernelbench_l1_smoke"
+kind = "kernelbench"
+repo_path = "external/KernelBench"
+level = 1
+problem_ids = [1, 3, 6]
+backend = "triton"
+precision = "fp32"
+num_correct_trials = 5
+num_perf_trials = 50
+

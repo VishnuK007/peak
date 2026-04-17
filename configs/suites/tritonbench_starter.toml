@@ -1,0 +1,10 @@
+[suite]
+name = "tritonbench_starter"
+kind = "tritonbench"
+repo_path = "external/tritonbench"
+operators = ["vector_add", "vector_exp", "softmax", "layer_norm", "rms_norm", "welford", "gemm"]
+input_id = 0
+precision = "fp32"
+num_correct_trials = 3
+num_perf_trials = 50
+

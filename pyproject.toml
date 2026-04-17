@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "peak-nvidia"
+version = "0.1.0"
+description = "PEAK: an OpenAI-only GEAK-style Triton kernel optimization pipeline for NVIDIA GPUs."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [
+  { name = "John Xie et al." }
+]
+dependencies = []
+
+[project.scripts]
+peak = "peak.cli:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["peak*"]
+

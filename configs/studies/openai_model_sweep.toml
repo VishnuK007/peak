@@ -1,0 +1,41 @@
+[study]
+name = "openai_model_sweep"
+output_dir = "runs/openai_model_sweep"
+suite_paths = [
+  "configs/suites/kernelbench_l1_smoke.toml",
+  "configs/suites/tritonbench_starter.toml",
+]
+
+[target_gpu]
+name = "H100"
+
+[model_defaults]
+api_key_env = "OPENAI_API_KEY"
+base_url = "https://api.openai.com/v1"
+max_output_tokens = 20000
+timeout_seconds = 600
+
+[pipeline_defaults]
+max_iterations = 1
+parallel_trajectories = 1
+max_debug_retries = 1
+use_knowledge_injection = false
+use_one_shot = false
+use_optimizer = false
+selection_metric = "speedup"
+
+[[variants]]
+name = "gpt_4_1_direct"
+model = "gpt-4.1"
+temperature = 0.1
+
+[[variants]]
+name = "gpt_5_4_mini_direct"
+model = "gpt-5.4-mini"
+reasoning_effort = "medium"
+
+[[variants]]
+name = "gpt_5_4_direct"
+model = "gpt-5.4"
+reasoning_effort = "high"
+
