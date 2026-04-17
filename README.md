@@ -38,27 +38,42 @@ tests/                 Unit tests for config, prompting, and analysis
 ### Reproducible Venv
 
 1. Use Python 3.11.
-2. Create the project virtual environment with the checked-in bootstrap:
+2. On a Linux or WSL machine with an NVIDIA GPU, create the project virtual environment with the local CUDA/Triton stack:
 
 ```bash
-python3.11 scripts/setup_venv.py
+python3.11 scripts/setup_venv.py --profile local-nvidia
 ```
 
-3. Activate it:
+This installs:
+
+- the PEAK project itself
+- CUDA-enabled `torch`, `torchvision`, and `torchaudio` from the official PyTorch wheel index
+- a compatible `triton` package, usually the one bundled with the installed PyTorch stack
+- the benchmark/runtime packages in [requirements/nvidia-benchmark-runtime.txt](/Users/johnxie/Documents/College/583/Final-Project/requirements/nvidia-benchmark-runtime.txt)
+- TritonBench in editable mode
+- a smoke test that verifies `torch.cuda`, Triton JIT compilation, KernelBench imports, and the TritonBench starter operators
+
+3. If you only want the PEAK control plane without a local NVIDIA runtime, use:
+
+```bash
+python3.11 scripts/setup_venv.py --profile control-plane
+```
+
+4. Activate it:
 
 ```bash
 source .venv/bin/activate
 ```
 
-4. Create your local env file:
+5. Create your local env file:
 
 ```bash
 cp .env.example .env
 ```
 
-5. Add your `OPENAI_API_KEY` to `.env`.
-6. Install the upstream benchmark dependencies inside `external/KernelBench` and `external/tritonbench` if you want real GPU evaluation.
-7. Run a study:
+6. Add your `OPENAI_API_KEY` to `.env`.
+7. Ensure the benchmark submodules are present in `external/KernelBench` and `external/tritonbench`.
+8. Run a study:
 
 ```bash
 python -m peak.cli run-study configs/studies/openai_model_sweep.toml
@@ -73,7 +88,7 @@ Equivalent package entrypoint:
 python -m peak run-study configs/studies/openai_model_sweep.toml
 ```
 
-8. Query live OpenAI model availability if needed:
+9. Query live OpenAI model availability if needed:
 
 ```bash
 python -m peak.cli list-models
@@ -82,6 +97,8 @@ python -m peak.cli list-models
 ### Bootstrap Notes
 
 - `scripts/setup_venv.py` creates `.venv`, upgrades `pip`/`setuptools`/`wheel` to the pinned versions in [requirements/bootstrap.txt](/Users/johnxie/Documents/College/583/Final-Project/requirements/bootstrap.txt), installs the project from [requirements/dev.txt](/Users/johnxie/Documents/College/583/Final-Project/requirements/dev.txt), and runs the unit tests.
+- The `local-nvidia` profile also installs the CUDA-enabled PyTorch stack from `https://download.pytorch.org/whl/cu126`, ensures a compatible `triton` package is importable, installs the union of PEAK/TritonBench/KernelBench runtime dependencies from [requirements/nvidia-benchmark-runtime.txt](/Users/johnxie/Documents/College/583/Final-Project/requirements/nvidia-benchmark-runtime.txt), and runs [scripts/verify_triton_stack.py](/Users/johnxie/Documents/College/583/Final-Project/scripts/verify_triton_stack.py).
+- `local-nvidia` is intended for Linux/WSL on an NVIDIA machine. On macOS or other non-CUDA hosts, the script keeps the PEAK control-plane install and prints that the local NVIDIA stack was skipped.
 - If you need to recreate the environment from scratch:
 
 ```bash
@@ -92,6 +109,12 @@ python3.11 scripts/setup_venv.py --force
 
 ```bash
 python3.11 scripts/setup_venv.py --skip-bootstrap-upgrade
+```
+
+- If you already know the GPU machine is configured correctly and just want to skip the CUDA smoke test:
+
+```bash
+python3.11 scripts/setup_venv.py --profile local-nvidia --skip-gpu-smoke-test
 ```
 
 ## Notes
