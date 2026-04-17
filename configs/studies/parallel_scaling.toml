@@ -7,7 +7,8 @@ suite_paths = [
 ]
 
 [target_gpu]
-name = "H100"
+name = "NVIDIA GeForce RTX 3070 Laptop GPU"
+architecture = "Ampere"
 
 [model_defaults]
 api_key_env = "OPENAI_API_KEY"
@@ -47,4 +48,3 @@ name = "parallel_10"
 model = "gpt-5.4"
 reasoning_effort = "high"
 parallel_trajectories = 10
-

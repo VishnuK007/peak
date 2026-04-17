@@ -18,6 +18,7 @@ PEAK stands for Producing Efficient AI-centric Kernels. It is a greenfield final
   - sequential scaling
   - parallel scaling
 - NVIDIA-focused knowledge injection and one-shot example support
+- Default study targeting for `NVIDIA GeForce RTX 3070 Laptop GPU` (`Ampere`)
 - Result summaries with call accuracy, execution accuracy, speedup, runtime, peak memory, and `fast_p`
 
 ## Project layout
@@ -46,6 +47,12 @@ python3.11 -m peak.cli run-study configs/studies/sequential_scaling.toml
 python3.11 -m peak.cli run-study configs/studies/parallel_scaling.toml
 ```
 
+Equivalent package entrypoint:
+
+```bash
+python3.11 -m peak run-study configs/studies/openai_model_sweep.toml
+```
+
 5. Query live OpenAI model availability if needed:
 
 ```bash
@@ -54,8 +61,10 @@ python3.11 -m peak.cli list-models
 
 ## Notes
 
-- The default study configs use `gpt-4.1`, `gpt-5.4-mini`, and `gpt-5.4`.
+- The default model sweep now uses `gpt-4.1`, `gpt-5.4-mini`, `gpt-5.4`, and `gpt-5.3-codex`.
+- All bundled study configs now target `NVIDIA GeForce RTX 3070 Laptop GPU` by default.
+- `run-study` now prints progress immediately: config load, suite discovery, variant start/end, case start/end, iteration action, model call, evaluation, and summary write paths.
+- If no CUDA GPU is available in the current environment, PEAK skips benchmark evaluation and records the case as a skipped evaluation instead of trying to run the harness.
 - KernelBench evaluation is delegated to its upstream evaluation code through a bridge script.
 - TritonBench evaluation uses a PEAK bridge that loads TritonBench operators and compares generated `run(*inputs)` modules against the registered baseline backend.
 - Actual benchmark execution still requires a working NVIDIA CUDA environment and the upstream benchmark dependencies.
-

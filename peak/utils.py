@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import importlib
+import os
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +16,46 @@ CODE_BLOCK_RE = re.compile(r"```(?:python)?\s*(.*?)```", re.DOTALL | re.IGNORECA
 
 def utc_timestamp() -> str:
     return datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+
+
+def status(message: str) -> None:
+    timestamp = datetime.utcnow().strftime("%H:%M:%S")
+    print(f"[PEAK {timestamp} UTC] {message}", flush=True)
+
+
+def load_dotenv_file(path: Path) -> list[str]:
+    loaded_keys: list[str] = []
+    if not path.exists():
+        return loaded_keys
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+            loaded_keys.append(key)
+    return loaded_keys
+
+
+def local_cuda_available() -> tuple[bool, str | None]:
+    torch_spec = importlib.util.find_spec("torch")
+    if torch_spec is None:
+        return False, "PyTorch is not installed in the current Python environment."
+    try:
+        import torch
+    except Exception as exc:
+        return False, f"PyTorch import failed: {exc}"
+    try:
+        if not torch.cuda.is_available():
+            return False, "torch.cuda.is_available() returned False."
+        if torch.cuda.device_count() < 1:
+            return False, "No CUDA devices were detected."
+    except Exception as exc:
+        return False, f"CUDA capability check failed: {exc}"
+    return True, None
 
 
 def ensure_dir(path: Path) -> Path:
@@ -99,4 +141,3 @@ def run_json_command(command: list[str], cwd: Path | None = None) -> dict[str, A
         "error_type": "bridge_parse_error",
         "error_message": "Bridge command did not emit a JSON object.",
     }
-

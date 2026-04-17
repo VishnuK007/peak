@@ -24,8 +24,8 @@ class SuiteConfig:
 
 @dataclass(slots=True)
 class TargetGPUConfig:
-    name: str = "H100"
-    architecture: str | None = None
+    name: str = "NVIDIA GeForce RTX 3070 Laptop GPU"
+    architecture: str | None = "Ampere"
 
 
 @dataclass(slots=True)
@@ -133,8 +133,8 @@ def load_study_config(path: str | Path) -> StudyConfig:
         output_dir=_resolve_path(study.get("output_dir", f"runs/{study['name']}")),
         suites=suites,
         target_gpu=TargetGPUConfig(
-            name=target_gpu_raw.get("name", "H100"),
-            architecture=target_gpu_raw.get("architecture"),
+            name=target_gpu_raw.get("name", "NVIDIA GeForce RTX 3070 Laptop GPU"),
+            architecture=target_gpu_raw.get("architecture", "Ampere"),
         ),
         model_defaults=ModelDefaults(
             api_key_env=model_defaults_raw.get("api_key_env", "OPENAI_API_KEY"),
@@ -153,4 +153,3 @@ def load_study_config(path: str | Path) -> StudyConfig:
         ),
         variants=variants,
     )
-

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 from ..paths import PROJECT_ROOT
 from ..types import BenchmarkCase, EvaluationResult
-from ..utils import read_text, run_json_command, sanitize_name
+from ..utils import local_cuda_available, read_text, run_json_command, sanitize_name
 
 
 class TritonBenchAdapter:
@@ -40,8 +41,20 @@ class TritonBenchAdapter:
         return cases
 
     def evaluate_candidate(self, case: BenchmarkCase, candidate_path: Path) -> EvaluationResult:
+        gpu_available, reason = local_cuda_available()
+        if not gpu_available:
+            return EvaluationResult(
+                ok=False,
+                compiled=False,
+                correctness=False,
+                skipped=True,
+                skip_reason=reason,
+                error_type="skipped_no_gpu",
+                error_message=reason,
+                raw={"ok": False, "skipped": True, "skip_reason": reason},
+            )
         command = [
-            "python3.11",
+            sys.executable,
             "-m",
             "peak.bridges.tritonbench_eval",
             "--repo-path",
@@ -64,6 +77,8 @@ class TritonBenchAdapter:
             ok=bool(payload.get("ok", False)),
             compiled=bool(payload.get("compiled", False)),
             correctness=bool(payload.get("correctness", False)),
+            skipped=bool(payload.get("skipped", False)),
+            skip_reason=payload.get("skip_reason"),
             runtime_ms=payload.get("runtime_ms"),
             ref_runtime_ms=payload.get("ref_runtime_ms"),
             speedup=payload.get("speedup"),
@@ -76,4 +91,3 @@ class TritonBenchAdapter:
     @staticmethod
     def case_slug(case: BenchmarkCase) -> str:
         return sanitize_name(f"tritonbench_{case.display_name}_{case.metadata['input_id']}")
-

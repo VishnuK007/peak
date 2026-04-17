@@ -45,6 +45,20 @@ def main() -> None:
         )
         return
 
+    if not torch.cuda.is_available():
+        _to_json_line(
+            {
+                "ok": False,
+                "compiled": False,
+                "correctness": False,
+                "skipped": True,
+                "skip_reason": "No CUDA GPU is available in the current environment.",
+                "error_type": "skipped_no_gpu",
+                "error_message": "No CUDA GPU is available in the current environment.",
+            }
+        )
+        return
+
     try:
         dataset = construct_kernelbench_dataset(level=args.level, source="local")
         problem = dataset.get_problem_by_id(args.problem_id)
@@ -71,6 +85,8 @@ def main() -> None:
                 "ok": True,
                 "compiled": bool(result.compiled),
                 "correctness": bool(result.correctness),
+                "skipped": False,
+                "skip_reason": None,
                 "runtime_ms": runtime_ms,
                 "ref_runtime_ms": ref_runtime_ms,
                 "speedup": speedup,
@@ -84,6 +100,8 @@ def main() -> None:
                 "ok": False,
                 "compiled": False,
                 "correctness": False,
+                "skipped": False,
+                "skip_reason": None,
                 "error_type": type(exc).__name__,
                 "error_message": _safe_string(exc),
             }
@@ -92,4 +110,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

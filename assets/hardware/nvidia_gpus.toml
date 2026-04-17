@@ -27,3 +27,11 @@ notes = [
   "Shape-robust kernels are usually safer than narrow specializations on mixed workloads."
 ]
 
+[gpus."NVIDIA GeForce RTX 3070 Laptop GPU"]
+architecture = "Ampere"
+notes = [
+  "Treat this as a mobile Ampere target with materially tighter thermal and power limits than datacenter GPUs.",
+  "Bias toward moderate tile sizes and launch settings that avoid register spill and excessive shared-memory pressure.",
+  "Assume around 8 GB of VRAM on many systems, so keep working sets, temporary buffers, and fusion choices memory-aware.",
+  "Prefer robust kernels that perform reasonably across shapes instead of H100-style large-tile assumptions."
+]

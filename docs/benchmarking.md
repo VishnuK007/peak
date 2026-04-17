@@ -9,6 +9,7 @@ Runtime requirements:
 
 - Python 3.11 for PEAK itself.
 - A working NVIDIA CUDA environment.
+- The bundled study configs are preconfigured for `NVIDIA GeForce RTX 3070 Laptop GPU` (`Ampere`).
 - The benchmark repos installed according to their upstream instructions.
 - `OPENAI_API_KEY` set in the environment.
 
@@ -22,4 +23,3 @@ python3.11 -m peak.cli run-study configs/studies/parallel_scaling.toml
 ```
 
 Outputs land under `runs/<study_name>/`.
-

@@ -22,6 +22,8 @@ class EvaluationResult:
     ok: bool
     compiled: bool
     correctness: bool
+    skipped: bool = False
+    skip_reason: str | None = None
     runtime_ms: float | None = None
     ref_runtime_ms: float | None = None
     speedup: float | None = None
@@ -57,4 +59,3 @@ class CaseRunResult:
     selected_trajectory: int | None
     selected_iteration: int | None
     output_dir: Path
-

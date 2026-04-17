@@ -20,15 +20,15 @@ class PromptTests(unittest.TestCase):
         )
         _, user = build_generator_prompt(
             case,
-            target_gpu_name="H100",
+            target_gpu_name="NVIDIA GeForce RTX 3070 Laptop GPU",
             use_knowledge_injection=True,
             example=None,
         )
         self.assertIn("Return ModelNew.", user)
-        self.assertIn("Target GPU: H100", user)
+        self.assertIn("Target GPU: NVIDIA GeForce RTX 3070 Laptop GPU", user)
+        self.assertIn("Architecture: Ampere", user)
         self.assertIn("NVIDIA Triton guidance", user)
 
 
 if __name__ == "__main__":
     unittest.main()
-

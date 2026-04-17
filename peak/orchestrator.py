@@ -13,8 +13,10 @@ from .utils import (
     dump_json,
     ensure_dir,
     extract_first_code_block,
+    local_cuda_available,
     sanitize_name,
     stable_error_signature,
+    status,
     utc_timestamp,
     write_text,
 )
@@ -66,6 +68,7 @@ class PeakStudyRunner:
     def run(self) -> dict[str, dict[str, list[CaseRunResult]]]:
         results: dict[str, dict[str, list[CaseRunResult]]] = {}
         run_root = ensure_dir(self.study.output_dir)
+        status(f"Ensured run directory exists at {run_root}")
         meta = {
             "study": self.study.name,
             "generated_at_utc": utc_timestamp(),
@@ -73,17 +76,36 @@ class PeakStudyRunner:
             "variants": [variant.name for variant in self.study.variants],
         }
         dump_json(run_root / "study.json", meta)
+        status(f"Wrote study metadata to {run_root / 'study.json'}")
+        gpu_available, gpu_reason = local_cuda_available()
+        if gpu_available:
+            status("CUDA GPU detected locally. Benchmark evaluations are enabled.")
+        else:
+            status(
+                "No usable CUDA GPU detected locally. "
+                f"Benchmark evaluations will be skipped. Reason: {gpu_reason}"
+            )
 
         for suite in self.study.suites:
+            status(f"Preparing suite '{suite.name}' from repository {suite.repo_path}")
             adapter = build_adapter(suite)
             results[suite.name] = {}
             cases = adapter.discover_cases()
+            status(f"Discovered {len(cases)} case(s) for suite '{suite.name}'")
             for variant in self.study.variants:
+                status(
+                    f"Starting variant '{variant.name}' on suite '{suite.name}' "
+                    f"with model '{variant.model}'"
+                )
                 variant_results = []
                 for case in cases:
                     case_result = self._run_case(adapter, suite, variant, case, run_root)
                     variant_results.append(case_result)
                 results[suite.name][variant.name] = variant_results
+                status(
+                    f"Finished variant '{variant.name}' on suite '{suite.name}'. "
+                    f"Processed {len(variant_results)} case(s)"
+                )
         return results
 
     def _run_case(self, adapter, suite: SuiteConfig, variant: VariantConfig, case, run_root: Path) -> CaseRunResult:
@@ -111,10 +133,18 @@ class PeakStudyRunner:
         case_root = ensure_dir(
             run_root / suite.name / variant.name / sanitize_name(case.case_id + "_" + case.display_name)
         )
+        status(
+            f"Running case '{case.display_name}' ({case.case_id}) for variant '{variant.name}'. "
+            f"Artifacts: {case_root}"
+        )
         trajectories: list[TrajectoryResult] = []
 
         for trajectory_index in range(parallel_trajectories):
             traj_root = ensure_dir(case_root / f"trajectory_{trajectory_index:02d}")
+            status(
+                f"Starting trajectory {trajectory_index + 1}/{parallel_trajectories} "
+                f"for case '{case.display_name}'. Iteration budget: {max_iterations}"
+            )
             records: list[IterationRecord] = []
             last_code: str | None = None
             last_eval: EvaluationResult | None = None
@@ -169,8 +199,22 @@ class PeakStudyRunner:
                 candidate_path = traj_root / f"iter_{iteration:03d}_{action}.py"
                 evaluation_path = traj_root / f"iter_{iteration:03d}_{action}_eval.json"
 
+                status(
+                    f"[{suite.name} | {variant.name} | {case.display_name} | "
+                    f"traj {trajectory_index + 1}/{parallel_trajectories} | iter {iteration + 1}/{max_iterations}] "
+                    f"Action: {action}"
+                )
                 write_text(prompt_path, f"[SYSTEM]\n{system_prompt}\n\n[USER]\n{user_prompt}")
+                status(f"Saved prompt to {prompt_path}")
                 try:
+                    status(
+                        f"Calling OpenAI model '{variant.model}'"
+                        + (
+                            f" with reasoning effort '{variant.reasoning_effort}'"
+                            if variant.reasoning_effort
+                            else ""
+                        )
+                    )
                     response = self.client.generate(
                         model=variant.model,
                         system_prompt=system_prompt,
@@ -180,10 +224,17 @@ class PeakStudyRunner:
                         max_output_tokens=max_output_tokens,
                     )
                     dump_json(response_path, response)
+                    status(f"Saved raw model response to {response_path}")
                     code = extract_first_code_block(self.client.extract_text(response))
                     write_text(candidate_path, code)
+                    status(f"Saved candidate kernel/module to {candidate_path}")
+                    status(f"Starting benchmark evaluation for {candidate_path.name}")
                     evaluation = adapter.evaluate_candidate(case, candidate_path)
                 except Exception as exc:
+                    status(
+                        f"Iteration failed before benchmark completion with "
+                        f"{type(exc).__name__}: {exc}"
+                    )
                     response = {"error_type": type(exc).__name__, "error_message": str(exc)}
                     dump_json(response_path, response)
                     code = ""
@@ -197,6 +248,17 @@ class PeakStudyRunner:
                         raw=response,
                     )
                 dump_json(evaluation_path, asdict(evaluation))
+                if evaluation.skipped:
+                    status(
+                        f"Saved evaluation result to {evaluation_path}. "
+                        f"Evaluation skipped: {evaluation.skip_reason}"
+                    )
+                else:
+                    status(
+                        f"Saved evaluation result to {evaluation_path}. "
+                        f"compiled={evaluation.compiled}, correctness={evaluation.correctness}, "
+                        f"speedup={evaluation.speedup}, runtime_ms={evaluation.runtime_ms}"
+                    )
                 records.append(
                     IterationRecord(
                         iteration=iteration,
@@ -212,6 +274,10 @@ class PeakStudyRunner:
                 last_eval = evaluation
                 if evaluation.correctness:
                     correct_history.append((evaluation.speedup, code))
+                    status(
+                        f"Recorded correct candidate for history. "
+                        f"Current correct-candidate count: {len(correct_history)}"
+                    )
 
             selected_iteration = None
             best_eval: EvaluationResult | None = None
@@ -219,6 +285,10 @@ class PeakStudyRunner:
                 if _is_better(record.evaluation, best_eval, self.study.pipeline_defaults.selection_metric):
                     best_eval = record.evaluation
                     selected_iteration = record.iteration
+            status(
+                f"Finished trajectory {trajectory_index + 1}/{parallel_trajectories} for "
+                f"case '{case.display_name}'. Selected iteration: {selected_iteration}"
+            )
             trajectories.append(
                 TrajectoryResult(
                     trajectory_index=trajectory_index,
@@ -240,4 +310,8 @@ class PeakStudyRunner:
             output_dir=case_root,
         )
         dump_json(case_root / "case_result.json", asdict(result))
+        status(
+            f"Case '{case.display_name}' complete. Best trajectory={selected_trajectory}, "
+            f"best iteration={selected_iteration}. Wrote {case_root / 'case_result.json'}"
+        )
         return result
