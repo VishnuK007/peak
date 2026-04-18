@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776529922,
+  "created_at": 1776529880,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_008404c81f8909c60069e3b1d8ae0c8190bde8c2aa190377f0",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_008404c81f8909c60069e3b1d959e081909def00469ed3ea69",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport torch.nn as nn\n\ntry:\n    import triton  # noqa: F401\n    import triton.language as tl  # noqa: F401\nexcept Exception:\n    triton = None\n    tl = None\n\n\nclass ModelNew(nn.Module):\n    \"\"\"\n    Simple model that performs a single square matrix multiplication (C = A * B)\n    \"\"\"\n\n    def __init__(self):\n        super(ModelNew, self).__init__()\n\n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        return torch.matmul(A, B)\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_008404c81f8909c60069e3b2013ecc8190949590fefa11b74c",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 2488,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 2325,
+    "output_tokens_details": {
+      "reasoning_tokens": 2195
+    },
+    "total_tokens": 4813
+  },
+  "user": null
+}

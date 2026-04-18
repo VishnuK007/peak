@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776531887,
+  "created_at": 1776531803,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_0ddfae25bd59558f0069e3b95b8de48194b045c75e895d2f99",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_0ddfae25bd59558f0069e3b95c08208194be6dc9c60433f6a1",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport triton\nimport triton.language as tl\n\nEPS = 1e-5\n\n\n@triton.jit\ndef _layer_norm_fwd_kernel(\n    x_ptr,\n    w_ptr,\n    b_ptr,\n    y_ptr,\n    stride_x_row,\n    stride_y_row,\n    n_cols,\n    eps,\n    BLOCK_SIZE: tl.constexpr,\n):\n    row = tl.program_id(0)\n\n    x_row_ptr = x_ptr + row * stride_x_row\n    y_row_ptr = y_ptr + row * stride_y_row\n\n    cols = tl.arange(0, BLOCK_SIZE)\n\n    sum_acc = 0.0\n    for off in tl.range(0, n_cols, BLOCK_SIZE):\n        idx = off + cols\n        mask = idx < n_cols\n        x = tl.load(x_row_ptr + idx, mask=mask, other=0.0).to(tl.float32)\n        sum_acc += tl.sum(x, axis=0)\n\n    mean = sum_acc / n_cols\n\n    var_acc = 0.0\n    for off in tl.range(0, n_cols, BLOCK_SIZE):\n        idx = off + cols\n        mask = idx < n_cols\n        x = tl.load(x_row_ptr + idx, mask=mask, other=0.0).to(tl.float32)\n        diff = x - mean\n        var_acc += tl.sum(diff * diff, axis=0)\n\n    rstd = tl.rsqrt(var_acc / n_cols + eps)\n\n    for off in tl.range(0, n_cols, BLOCK_SIZE):\n        idx = off + cols\n        mask = idx < n_cols\n        x = tl.load(x_row_ptr + idx, mask=mask, other=0.0).to(tl.float32)\n        w = tl.load(w_ptr + idx, mask=mask, other=1.0).to(tl.float32)\n        b = tl.load(b_ptr + idx, mask=mask, other=0.0).to(tl.float32)\n        y = (x - mean) * rstd\n        y = y * w + b\n        tl.store(y_row_ptr + idx, y, mask=mask)\n\n\ndef _pick_config(n_cols: int):\n    if n_cols <= 256:\n        return 256, 4, 2\n    if n_cols <= 2048:\n        return 256, 4, 2\n    if n_cols <= 4096:\n        return 256, 8, 2\n    return 512, 8, 2\n\n\ndef fused_native_layer_norm(weight: torch.Tensor, bias: torch.Tensor, x: torch.Tensor, eps: float = EPS):\n    if not x.is_cuda:\n        return torch.nn.functional.layer_norm(\n            x,\n            normalized_shape=(x.shape[-1],),\n            weight=weight,\n            bias=bias,\n            eps=eps,\n        )\n\n    if weight is None or bias is None:\n        return torch.nn.functional.layer_norm(\n            x,\n            normalized_shape=(x.shape[-1],),\n            weight=weight,\n            bias=bias,\n            eps=eps,\n        )\n\n    if x.dtype not in (torch.float16, torch.bfloat16, torch.float32):\n        return torch.nn.functional.layer_norm(\n            x,\n            normalized_shape=(x.shape[-1],),\n            weight=weight,\n            bias=bias,\n            eps=eps,\n        )\n\n    if x.shape[-1] != weight.numel() or weight.shape != bias.shape:\n        return torch.nn.functional.layer_norm(\n            x,\n            normalized_shape=(x.shape[-1],),\n            weight=weight,\n            bias=bias,\n            eps=eps,\n        )\n\n    if x.stride(-1) != 1 or weight.stride(0) != 1 or bias.stride(0) != 1:\n        return torch.nn.functional.layer_norm(\n            x,\n            normalized_shape=(x.shape[-1],),\n            weight=weight,\n            bias=bias,\n            eps=eps,\n        )\n\n    n_cols = x.shape[-1]\n    if n_cols == 0:\n        return x.clone()\n\n    x_2d = x.reshape(-1, n_cols)\n    y_2d = torch.empty_like(x_2d)\n\n    m_rows = x_2d.shape[0]\n    block_size, num_warps, num_stages = _pick_config(n_cols)\n\n    _layer_norm_fwd_kernel[(m_rows,)](\n        x_2d,\n        weight,\n        bias,\n        y_2d,\n        x_2d.stride(0),\n        y_2d.stride(0),\n        n_cols,\n        eps,\n        BLOCK_SIZE=block_size,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n    return y_2d.reshape_as(x)\n\n\ndef run(*inputs):\n    weight, bias, x = inputs\n    return fused_native_layer_norm(weight, bias, x, eps=EPS)\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0ddfae25bd59558f0069e3b9a4a4448194a2632e2f9116a2ae",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 1828,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 5326,
+    "output_tokens_details": {
+      "reasoning_tokens": 4267
+    },
+    "total_tokens": 7154
+  },
+  "user": null
+}

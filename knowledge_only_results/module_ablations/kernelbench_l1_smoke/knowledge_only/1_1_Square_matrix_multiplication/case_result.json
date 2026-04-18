@@ -1,0 +1,106 @@
+{
+  "case": {
+    "case_id": "1",
+    "display_name": "1_Square_matrix_multiplication_",
+    "metadata": {
+      "level": 1,
+      "problem_id": 1
+    },
+    "prompt_contract": "Return a Python module that defines class `ModelNew(nn.Module)`.\nThe benchmark will compare `ModelNew` against the reference `Model` from the source below.\nPreserve exact semantics and target NVIDIA GPUs with Triton.",
+    "reference_source": "import torch\nimport torch.nn as nn\n\nclass Model(nn.Module):\n    \"\"\"\n    Simple model that performs a single square matrix multiplication (C = A * B)\n    \"\"\"\n    def __init__(self):\n        super(Model, self).__init__()\n    \n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        \"\"\"\n        Performs the matrix multiplication.\n\n        Args:\n            A (torch.Tensor): Input matrix A of shape (N, N).\n            B (torch.Tensor): Input matrix B of shape (N, N).\n\n        Returns:\n            torch.Tensor: Output matrix C of shape (N, N).\n        \"\"\"\n        return torch.matmul(A, B)\n\nN = 2048 * 2\n\ndef get_inputs():\n    A = torch.rand(N, N)\n    B = torch.rand(N, N)\n    return [A, B]\n\ndef get_init_inputs():\n    return []  # No special initialization inputs needed",
+    "source_path": "/home/albyswims12/School/CSE_583/peak/external/KernelBench/KernelBench/level1/1_Square_matrix_multiplication_.py",
+    "suite_kind": "kernelbench",
+    "suite_name": "kernelbench_l1_smoke"
+  },
+  "output_dir": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication",
+  "selected_iteration": 1,
+  "selected_trajectory": 0,
+  "trajectories": [
+    {
+      "records": [
+        {
+          "action": "generate",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication/trajectory_00/iter_000_generate.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": false,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 142737408,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": false,
+              "metadata": {
+                "avg_difference": "['0.718037', '0.718231', '0.717731', '0.717911', '0.717787']",
+                "correctness_issue": "Output mismatch",
+                "correctness_trials": "(0 / 5)",
+                "device": "cuda:0",
+                "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU",
+                "max_difference": "['0.779541', '0.776367', '0.777832', '0.773438', '0.775513']"
+              },
+              "ok": true,
+              "peak_memory_bytes": 142737408,
+              "ref_runtime_ms": 0.0176,
+              "runtime_ms": null,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": null
+            },
+            "ref_runtime_ms": 0.0176,
+            "runtime_ms": null,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": null
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication/trajectory_00/iter_000_generate_eval.json",
+          "iteration": 0,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication/trajectory_00/iter_000_generate_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication/trajectory_00/iter_000_generate_response.json"
+        },
+        {
+          "action": "reflect",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication/trajectory_00/iter_001_reflect.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 142737408,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "correctness_trials": "(5 / 5)",
+                "device": "cuda:0",
+                "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU"
+              },
+              "ok": true,
+              "peak_memory_bytes": 142737408,
+              "ref_runtime_ms": 0.0177,
+              "runtime_ms": 0.0173,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 1.023121387283237
+            },
+            "ref_runtime_ms": 0.0177,
+            "runtime_ms": 0.0173,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 1.023121387283237
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication/trajectory_00/iter_001_reflect_eval.json",
+          "iteration": 1,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication/trajectory_00/iter_001_reflect_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/knowledge_only/1_1_Square_matrix_multiplication/trajectory_00/iter_001_reflect_response.json"
+        }
+      ],
+      "selected_iteration": 1,
+      "trajectory_index": 0
+    }
+  ],
+  "variant_name": "knowledge_only"
+}

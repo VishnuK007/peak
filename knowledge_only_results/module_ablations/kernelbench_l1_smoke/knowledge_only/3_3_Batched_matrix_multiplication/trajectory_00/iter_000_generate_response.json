@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776530089,
+  "created_at": 1776529930,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_0c701d21d37a672c0069e3b20a571c8197816300c7ce20ccf1",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_0c701d21d37a672c0069e3b20aefb4819785154f24c9732851",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport torch.nn as nn\n\ntry:\n    import triton\n    import triton.language as tl\n\n    _TRITON_AVAILABLE = True\nexcept Exception:\n    triton = None\n    tl = None\n    _TRITON_AVAILABLE = False\n\n\nif _TRITON_AVAILABLE:\n    @triton.jit\n    def _bmm_kernel(\n        A,\n        B,\n        C,\n        M,\n        N,\n        K,\n        stride_ab,\n        stride_am,\n        stride_ak,\n        stride_bb,\n        stride_bk,\n        stride_bn,\n        stride_cb,\n        stride_cm,\n        stride_cn,\n        USE_FP32: tl.constexpr,\n        ALLOW_TF32: tl.constexpr,\n        BLOCK_M: tl.constexpr,\n        BLOCK_N: tl.constexpr,\n        BLOCK_K: tl.constexpr,\n        GROUP_M: tl.constexpr,\n    ):\n        pid = tl.program_id(axis=0)\n        bid = tl.program_id(axis=1)\n\n        num_pid_m = tl.cdiv(M, BLOCK_M)\n        num_pid_n = tl.cdiv(N, BLOCK_N)\n\n        num_pid_in_group = GROUP_M * num_pid_n\n        group_id = pid // num_pid_in_group\n        first_pid_m = group_id * GROUP_M\n        group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)\n\n        pid_in_group = pid % num_pid_in_group\n        pid_m = first_pid_m + (pid_in_group % group_size_m)\n        pid_n = pid_in_group // group_size_m\n\n        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n        offs_k = tl.arange(0, BLOCK_K)\n\n        a_ptrs = (\n            A\n            + bid * stride_ab\n            + offs_m[:, None] * stride_am\n            + offs_k[None, :] * stride_ak\n        )\n        b_ptrs = (\n            B\n            + bid * stride_bb\n            + offs_k[:, None] * stride_bk\n            + offs_n[None, :] * stride_bn\n        )\n\n        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n\n        for _ in range(0, tl.cdiv(K, BLOCK_K)):\n            k_mask = offs_k < K\n            a = tl.load(\n                a_ptrs,\n                mask=(offs_m[:, None] < M) & k_mask[None, :],\n                other=0.0,\n            )\n            b = tl.load(\n                b_ptrs,\n                mask=k_mask[:, None] & (offs_n[None, :] < N),\n                other=0.0,\n            )\n\n            if USE_FP32:\n                if ALLOW_TF32:\n                    acc = tl.dot(a, b, acc, input_precision=\"tf32\")\n                else:\n                    acc = tl.dot(a, b, acc, input_precision=\"ieee\")\n            else:\n                acc = tl.dot(a, b, acc)\n\n            a_ptrs += BLOCK_K * stride_ak\n            b_ptrs += BLOCK_K * stride_bk\n            offs_k += BLOCK_K\n\n        c = acc if C.dtype.element_ty == tl.float32 else acc.to(C.dtype.element_ty)\n\n        c_ptrs = (\n            C\n            + bid * stride_cb\n            + offs_m[:, None] * stride_cm\n            + offs_n[None, :] * stride_cn\n        )\n        c_mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)\n        tl.store(c_ptrs, c, mask=c_mask)\n\n\ndef _can_use_triton_bmm(A: torch.Tensor, B: torch.Tensor) -> bool:\n    if not _TRITON_AVAILABLE:\n        return False\n    if not (A.is_cuda and B.is_cuda):\n        return False\n    if A.device != B.device:\n        return False\n    if A.layout != torch.strided or B.layout != torch.strided:\n        return False\n    if A.dim() != 3 or B.dim() != 3:\n        return False\n    if A.shape[0] != B.shape[0] or A.shape[2] != B.shape[1]:\n        return False\n    if A.dtype != B.dtype:\n        return False\n    if A.dtype not in (torch.float16, torch.bfloat16, torch.float32):\n        return False\n    if A.dtype == torch.bfloat16:\n        major, _ = torch.cuda.get_device_capability(A.device)\n        if major < 8:\n            return False\n    return True\n\n\ndef _bmm_triton(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n    batch, M, K = A.shape\n    _, _, N = B.shape\n\n    if batch == 0 or M == 0 or N == 0:\n        return torch.bmm(A, B)\n\n    C = torch.empty((batch, M, N), device=A.device, dtype=A.dtype)\n\n    if A.dtype == torch.float32:\n        block_m, block_n, block_k = 64, 64, 32\n        num_warps, num_stages = 4, 2\n        use_fp32 = True\n        allow_tf32 = bool(torch.backends.cuda.matmul.allow_tf32)\n    else:\n        block_m, block_n, block_k = 64, 128, 32\n        num_warps, num_stages = 4, 2\n        use_fp32 = False\n        allow_tf32 = False\n\n    grid = (\n        triton.cdiv(M, block_m) * triton.cdiv(N, block_n),\n        batch,\n    )\n\n    _bmm_kernel[grid](\n        A,\n        B,\n        C,\n        M,\n        N,\n        K,\n        A.stride(0),\n        A.stride(1),\n        A.stride(2),\n        B.stride(0),\n        B.stride(1),\n        B.stride(2),\n        C.stride(0),\n        C.stride(1),\n        C.stride(2),\n        USE_FP32=use_fp32,\n        ALLOW_TF32=allow_tf32,\n        BLOCK_M=block_m,\n        BLOCK_N=block_n,\n        BLOCK_K=block_k,\n        GROUP_M=8,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n    return C\n\n\nclass ModelNew(nn.Module):\n    \"\"\"\n    Performs batched matrix multiplication (C = A * B) where A, B, and C have the same batch dimension.\n    \"\"\"\n\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        if _can_use_triton_bmm(A, B):\n            return _bmm_triton(A, B)\n        return torch.bmm(A, B)\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0c701d21d37a672c0069e3b299babc81979fb60f0a53946a96",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 799,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 10061,
+    "output_tokens_details": {
+      "reasoning_tokens": 8580
+    },
+    "total_tokens": 10860
+  },
+  "user": null
+}

@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776531255,
+  "created_at": 1776531067,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_0f0f63f31d9ee4580069e3b67bdcfc81939e317893366c1798",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_0f0f63f31d9ee4580069e3b67c44188193a655f80c67f629af",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\ntry:\n    import triton\n    import triton.language as tl\nexcept Exception:\n    triton = None\n    tl = None\n\n\n_SUPPORTED_DTYPES = {torch.float16, torch.bfloat16, torch.float32}\n\n\n@triton.jit\ndef _rms_norm_fwd_kernel(\n    x_ptr,\n    y_ptr,\n    w_ptr,\n    stride_x_row,\n    stride_y_row,\n    n_cols,\n    eps,\n    HAS_WEIGHT: tl.constexpr,\n    BLOCK_SIZE: tl.constexpr,\n):\n    pid = tl.program_id(0)\n    row_x = x_ptr + pid * stride_x_row\n    row_y = y_ptr + pid * stride_y_row\n    offs = tl.arange(0, BLOCK_SIZE)\n\n    acc = tl.zeros([BLOCK_SIZE], dtype=tl.float32)\n    col = 0\n    while col < n_cols:\n        idx = col + offs\n        mask = idx < n_cols\n        x = tl.load(row_x + idx, mask=mask, other=0.0).to(tl.float32)\n        acc += tl.where(mask, x * x, 0.0)\n        col += BLOCK_SIZE\n\n    mean_sq = tl.sum(acc, axis=0) / n_cols\n    inv_rms = tl.rsqrt(mean_sq + eps)\n\n    col = 0\n    while col < n_cols:\n        idx = col + offs\n        mask = idx < n_cols\n        x = tl.load(row_x + idx, mask=mask, other=0.0).to(tl.float32)\n        y = x * inv_rms\n        if HAS_WEIGHT:\n            w = tl.load(w_ptr + idx, mask=mask, other=1.0).to(tl.float32)\n            y = y * w\n        tl.store(row_y + idx, y, mask=mask)\n        col += BLOCK_SIZE\n\n\ndef _canonical_shape(v):\n    if v is None:\n        return None\n    if isinstance(v, int):\n        return (v,)\n    if isinstance(v, torch.Size):\n        return tuple(int(x) for x in v)\n    if isinstance(v, (tuple, list)) and all(isinstance(x, int) for x in v):\n        return tuple(v)\n    return None\n\n\ndef _default_eps(x: torch.Tensor, eps):\n    if eps is not None:\n        return float(eps)\n    return float(torch.finfo(x.dtype).eps)\n\n\ndef _select_config(n_cols: int):\n    if n_cols <= 128:\n        return 128, 4, 2\n    if n_cols <= 4096:\n        return 256, 4, 2\n    return 512, 8, 2\n\n\ndef _manual_rms_norm(x, normalized_shape, weight=None, eps=None):\n    eps = _default_eps(x, eps)\n    normalized_shape = _canonical_shape(normalized_shape)\n    dims = tuple(range(x.ndim - len(normalized_shape), x.ndim))\n    x_fp32 = x.to(torch.float32)\n    y = x_fp32 * torch.rsqrt(x_fp32.pow(2).mean(dim=dims, keepdim=True) + eps)\n    if weight is not None:\n        view_shape = (1,) * (x.ndim - len(normalized_shape)) + tuple(normalized_shape)\n        y = y * weight.reshape(view_shape).to(torch.float32)\n    return y.to(x.dtype)\n\n\ndef _functional_rms_norm(x, normalized_shape, weight=None, eps=None):\n    if hasattr(F, \"rms_norm\"):\n        return F.rms_norm(x, normalized_shape, weight, eps)\n    return _manual_rms_norm(x, normalized_shape, weight, eps)\n\n\ndef _can_use_triton(x, weight, normalized_shape, eps):\n    if triton is None or tl is None:\n        return False\n    if not torch.is_tensor(x):\n        return False\n    if x.device.type != \"cuda\":\n        return False\n    if x.dtype not in _SUPPORTED_DTYPES:\n        return False\n    if x.numel() == 0 or x.ndim < 1:\n        return False\n    if not x.is_contiguous():\n        return False\n    if x.stride(-1) != 1:\n        return False\n    if torch.is_grad_enabled() and (x.requires_grad or (weight is not None and getattr(weight, \"requires_grad\", False))):\n        return False\n\n    normalized_shape = _canonical_shape(normalized_shape)\n    if normalized_shape is None or len(normalized_shape) != 1:\n        return False\n    if normalized_shape[0] != x.shape[-1]:\n        return False\n\n    if weight is not None:\n        if not torch.is_tensor(weight):\n            return False\n        if weight.device != x.device:\n            return False\n        if not weight.is_contiguous():\n            return False\n        if weight.ndim != 1:\n            return False\n        if weight.numel() != x.shape[-1]:\n            return False\n        if weight.dtype != x.dtype:\n            return False\n\n    _ = _default_eps(x, eps)\n    return True\n\n\ndef _triton_rms_norm(x, weight=None, eps=None):\n    n_cols = x.shape[-1]\n    x2 = x.view(-1, n_cols)\n    y = torch.empty_like(x)\n    y2 = y.view(-1, n_cols)\n\n    block_size, num_warps, num_stages = _select_config(n_cols)\n    rows = x2.shape[0]\n    eps = _default_eps(x, eps)\n\n    w_ptr = weight if weight is not None else x2\n\n    _rms_norm_fwd_kernel[(rows,)](\n        x2,\n        y2,\n        w_ptr,\n        x2.stride(0),\n        y2.stride(0),\n        n_cols,\n        eps,\n        HAS_WEIGHT=weight is not None,\n        BLOCK_SIZE=block_size,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n    return y\n\n\ndef _run_rms_norm_impl(x, weight=None, normalized_shape=None, eps=None):\n    normalized_shape = _canonical_shape(normalized_shape)\n    if normalized_shape is None:\n        if weight is not None and torch.is_tensor(weight):\n            normalized_shape = tuple(weight.shape)\n        else:\n            normalized_shape = (x.shape[-1],)\n\n    if _can_use_triton(x, weight, normalized_shape, eps):\n        return _triton_rms_norm(x, weight, eps)\n    return _functional_rms_norm(x, normalized_shape, weight, eps)\n\n\ndef _looks_like_rmsnorm_module(mod):\n    name = mod.__class__.__name__.lower()\n    return \"rms\" in name and \"norm\" in name\n\n\ndef _run_from_rmsnorm_module(mod, others):\n    tensors = [a for a in others if torch.is_tensor(a)]\n    if not tensors:\n        return mod(*others)\n\n    if len(tensors) == 1:\n        x = tensors[0]\n        weight = getattr(mod, \"weight\", None)\n    else:\n        x = max(tensors, key=lambda t: (t.ndim, t.numel()))\n        weight = None\n\n        ref_weight = getattr(mod, \"weight\", None)\n        ref_shape = tuple(ref_weight.shape) if torch.is_tensor(ref_weight) else None\n        for t in tensors:\n            if t is x:\n                continue\n            if ref_shape is not None and tuple(t.shape) == ref_shape:\n                weight = t\n                break\n\n        if weight is None:\n            for t in tensors:\n                if t is x:\n                    continue\n                if t.ndim <= x.ndim and tuple(x.shape[-t.ndim:]) == tuple(t.shape):\n                    weight = t\n                    break\n\n        if weight is None:\n            weight = ref_weight\n\n    normalized_shape = _canonical_shape(getattr(mod, \"normalized_shape\", None))\n    if normalized_shape is None:\n        if weight is not None and torch.is_tensor(weight):\n            normalized_shape = tuple(weight.shape)\n        else:\n            normalized_shape = (x.shape[-1],)\n\n    eps = getattr(mod, \"eps\", None)\n    return _run_rms_norm_impl(x, weight, normalized_shape, eps)\n\n\ndef _select_x_and_weight(tensors):\n    if len(tensors) == 1:\n        return tensors[0], None\n\n    t0, t1 = tensors[0], tensors[1]\n    if t0.ndim == 1 and t1.ndim > 1:\n        return t1, t0\n    if t1.ndim == 1 and t0.ndim > 1:\n        return t0, t1\n    return t0, t1\n\n\ndef _parse_rms_norm_inputs(inputs):\n    tensors = [a for a in inputs if torch.is_tensor(a)]\n    if not tensors:\n        raise TypeError(\"run(*inputs) expected RMSNorm-compatible inputs\")\n\n    x, weight = _select_x_and_weight(tensors)\n\n    explicit_shape = None\n    eps = None\n    seen_x = False\n    for a in inputs:\n        if a is x and not seen_x:\n            seen_x = True\n            continue\n        if torch.is_tensor(a):\n            continue\n        if explicit_shape is None:\n            s = _canonical_shape(a)\n            if s is not None:\n                explicit_shape = s\n                continue\n        if eps is None and isinstance(a, (float, int)) and not isinstance(a, bool):\n            eps = float(a)\n\n    normalized_shape = explicit_shape\n    if normalized_shape is None:\n        if weight is not None:\n            normalized_shape = tuple(weight.shape)\n        else:\n            normalized_shape = (x.shape[-1],)\n\n    return x, weight, normalized_shape, eps\n\n\ndef run(*inputs):\n    if len(inputs) >= 1 and callable(inputs[0]) and not torch.is_tensor(inputs[0]) and not isinstance(inputs[0], nn.Module):\n        fn = inputs[0]\n        name = getattr(fn, \"__name__\", \"\").lower()\n        if \"rms\" in name and \"norm\" in name:\n            try:\n                x, weight, normalized_shape, eps = _parse_rms_norm_inputs(inputs[1:])\n                return _run_rms_norm_impl(x, weight, normalized_shape, eps)\n            except Exception:\n                return fn(*inputs[1:])\n        return fn(*inputs[1:])\n\n    for idx, arg in enumerate(inputs):\n        if isinstance(arg, nn.Module):\n            others = [inputs[j] for j in range(len(inputs)) if j != idx]\n            if _looks_like_rmsnorm_module(arg):\n                try:\n                    return _run_from_rmsnorm_module(arg, others)\n                except Exception:\n                    return arg(*others)\n            return arg(*others)\n\n    x, weight, normalized_shape, eps = _parse_rms_norm_inputs(inputs)\n    return _run_rms_norm_impl(x, weight, normalized_shape, eps)\n\n\n__all__ = [\"run\"]\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0f0f63f31d9ee4580069e3b71f76e88193b126ca5fb0a47a63",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 1932,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 12137,
+    "output_tokens_details": {
+      "reasoning_tokens": 9797
+    },
+    "total_tokens": 14069
+  },
+  "user": null
+}

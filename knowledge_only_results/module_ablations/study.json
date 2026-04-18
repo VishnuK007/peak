@@ -1,0 +1,11 @@
+{
+  "generated_at_utc": "20260418_162921",
+  "study": "module_ablations",
+  "suites": [
+    "kernelbench_l1_smoke",
+    "tritonbench_starter"
+  ],
+  "variants": [
+    "knowledge_only"
+  ]
+}

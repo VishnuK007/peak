@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776530713,
+  "created_at": 1776530508,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_0d505cb1c78e22100069e3b44c3bd08193b2b118e4b41d19b9",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_0d505cb1c78e22100069e3b44d74908193938e60a29a5a187e",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\n\ntry:\n    import triton\n    import triton.language as tl\n\n    _HAS_TRITON = True\nexcept Exception:\n    triton = None\n    tl = None\n    _HAS_TRITON = False\n\n\nMAX_FUSED_COLS = 8192\nLARGE_TILE = 1024\n\n\ndef _round_down_pow2(x: int) -> int:\n    x = max(int(x), 1)\n    return 1 << (x.bit_length() - 1)\n\n\ndef _softmax_heuristic(block_size: int, n_cols: int = 0):\n    effective = n_cols if n_cols > 0 else block_size\n    raw = max(1, min(effective // 256, 8))\n    num_warps = _round_down_pow2(raw)\n    if block_size >= 4096:\n        num_stages = 1\n    elif block_size >= 1024:\n        num_stages = 2\n    else:\n        num_stages = 4\n    return num_warps, num_stages\n\n\nif _HAS_TRITON:\n\n    @triton.jit\n    def _softmax_fwd_kernel(\n        output_ptr,\n        input_ptr,\n        input_row_stride,\n        output_row_stride,\n        n_cols,\n        BLOCK_SIZE: tl.constexpr,\n    ):\n        row_idx = tl.program_id(0)\n        col_offsets = tl.arange(0, BLOCK_SIZE)\n        mask = col_offsets < n_cols\n\n        row_ptr = input_ptr + row_idx * input_row_stride + col_offsets\n        row = tl.load(row_ptr, mask=mask, other=-float(\"inf\")).to(tl.float32)\n\n        row_max = tl.max(row, axis=0)\n        num = tl.exp(row - row_max)\n        den = tl.sum(num, axis=0)\n        out = num / den\n\n        out_ptr = output_ptr + row_idx * output_row_stride + col_offsets\n        tl.store(out_ptr, out, mask=mask)\n\n    @triton.jit\n    def _softmax_fwd_multirow_kernel(\n        output_ptr,\n        input_ptr,\n        input_row_stride,\n        output_row_stride,\n        n_cols,\n        n_rows,\n        BLOCK_SIZE: tl.constexpr,\n        ROWS_PER_PROGRAM: tl.constexpr,\n    ):\n        pid = tl.program_id(0)\n        row_offsets = pid * ROWS_PER_PROGRAM + tl.arange(0, ROWS_PER_PROGRAM)\n        col_offsets = tl.arange(0, BLOCK_SIZE)\n\n        idx = row_offsets[:, None] * input_row_stride + col_offsets[None, :]\n        mask = (row_offsets[:, None] < n_rows) & (col_offsets[None, :] < n_cols)\n\n        x = tl.load(input_ptr + idx, mask=mask, other=-float(\"inf\")).to(tl.float32)\n        row_max = tl.max(x, axis=1)[:, None]\n        num = tl.exp(x - row_max)\n        den = tl.sum(num, axis=1)[:, None]\n        out = num / den\n\n        out_idx = row_offsets[:, None] * output_row_stride + col_offsets[None, :]\n        tl.store(output_ptr + out_idx, out, mask=mask)\n\n    @triton.jit\n    def _softmax_online_stats_kernel(\n        row_max_ptr,\n        row_sum_ptr,\n        input_ptr,\n        input_row_stride,\n        n_cols,\n        TILE_SIZE: tl.constexpr,\n    ):\n        row_idx = tl.program_id(0)\n        col_offsets = tl.arange(0, TILE_SIZE)\n        base_ptr = input_ptr + row_idx * input_row_stride\n\n        mask0 = col_offsets < n_cols\n        x0 = tl.load(base_ptr + col_offsets, mask=mask0, other=-float(\"inf\")).to(\n            tl.float32\n        )\n        m = tl.max(x0, axis=0)\n        l = tl.sum(tl.exp(x0 - m), axis=0)\n\n        for start in tl.range(TILE_SIZE, n_cols, TILE_SIZE):\n            idx = start + col_offsets\n            mask = idx < n_cols\n            x = tl.load(base_ptr + idx, mask=mask, other=-float(\"inf\")).to(tl.float32)\n            tile_m = tl.max(x, axis=0)\n            new_m = tl.maximum(m, tile_m)\n            l = l * tl.exp(m - new_m) + tl.sum(tl.exp(x - new_m), axis=0)\n            m = new_m\n\n        tl.store(row_max_ptr + row_idx, m)\n        tl.store(row_sum_ptr + row_idx, l)\n\n    @triton.jit\n    def _softmax_apply_kernel(\n        output_ptr,\n        input_ptr,\n        row_max_ptr,\n        row_sum_ptr,\n        input_row_stride,\n        output_row_stride,\n        n_cols,\n        TILE_SIZE: tl.constexpr,\n    ):\n        row_idx = tl.program_id(0)\n        tile_idx = tl.program_id(1)\n\n        col_offsets = tile_idx * TILE_SIZE + tl.arange(0, TILE_SIZE)\n        mask = col_offsets < n_cols\n\n        x_ptr = input_ptr + row_idx * input_row_stride + col_offsets\n        x = tl.load(x_ptr, mask=mask, other=-float(\"inf\")).to(tl.float32)\n\n        m = tl.load(row_max_ptr + row_idx)\n        l = tl.load(row_sum_ptr + row_idx)\n        out = tl.exp(x - m) / l\n\n        out_ptr = output_ptr + row_idx * output_row_stride + col_offsets\n        tl.store(out_ptr, out, mask=mask)\n\n    @triton.jit\n    def _softmax_bwd_kernel(\n        grad_input_ptr,\n        grad_output_ptr,\n        softmax_output_ptr,\n        row_stride,\n        n_cols,\n        BLOCK_SIZE: tl.constexpr,\n    ):\n        row_idx = tl.program_id(0)\n        col_offsets = tl.arange(0, BLOCK_SIZE)\n        mask = col_offsets < n_cols\n        base = row_idx * row_stride\n\n        dy = tl.load(grad_output_ptr + base + col_offsets, mask=mask, other=0.0).to(\n            tl.float32\n        )\n        y = tl.load(softmax_output_ptr + base + col_offsets, mask=mask, other=0.0).to(\n            tl.float32\n        )\n\n        dot = tl.sum(dy * y, axis=0)\n        dx = y * (dy - dot)\n\n        tl.store(grad_input_ptr + base + col_offsets, dx, mask=mask)\n\n    @triton.jit\n    def _softmax_bwd_tiled_kernel(\n        grad_input_ptr,\n        grad_output_ptr,\n        softmax_output_ptr,\n        row_stride,\n        n_cols,\n        TILE_SIZE: tl.constexpr,\n    ):\n        row_idx = tl.program_id(0)\n        base = row_idx * row_stride\n        col_offsets = tl.arange(0, TILE_SIZE)\n\n        mask0 = col_offsets < n_cols\n        dy0 = tl.load(grad_output_ptr + base + col_offsets, mask=mask0, other=0.0).to(\n            tl.float32\n        )\n        y0 = tl.load(softmax_output_ptr + base + col_offsets, mask=mask0, other=0.0).to(\n            tl.float32\n        )\n        dot = tl.sum(dy0 * y0, axis=0)\n\n        for start in tl.range(TILE_SIZE, n_cols, TILE_SIZE):\n            idx = start + col_offsets\n            mask = idx < n_cols\n            dy = tl.load(grad_output_ptr + base + idx, mask=mask, other=0.0).to(\n                tl.float32\n            )\n            y = tl.load(softmax_output_ptr + base + idx, mask=mask, other=0.0).to(\n                tl.float32\n            )\n            dot += tl.sum(dy * y, axis=0)\n\n        dx0 = y0 * (dy0 - dot)\n        tl.store(grad_input_ptr + base + col_offsets, dx0, mask=mask0)\n\n        for start in tl.range(TILE_SIZE, n_cols, TILE_SIZE):\n            idx = start + col_offsets\n            mask = idx < n_cols\n            dy = tl.load(grad_output_ptr + base + idx, mask=mask, other=0.0).to(\n                tl.float32\n            )\n            y = tl.load(softmax_output_ptr + base + idx, mask=mask, other=0.0).to(\n                tl.float32\n            )\n            dx = y * (dy - dot)\n            tl.store(grad_input_ptr + base + idx, dx, mask=mask)\n\n\ndef _torch_softmax_fallback(x: torch.Tensor) -> torch.Tensor:\n    dim = 1 if x.dim() > 1 else 0\n    return torch.nn.functional.softmax(x, dim=dim)\n\n\ndef _can_use_triton(x: torch.Tensor) -> bool:\n    return (\n        _HAS_TRITON\n        and isinstance(x, torch.Tensor)\n        and x.is_cuda\n        and x.dim() == 2\n        and x.numel() > 0\n        and x.shape[1] > 0\n        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)\n    )\n\n\ndef _softmax_forward_triton(x: torch.Tensor) -> torch.Tensor:\n    n_rows, n_cols = x.shape\n    y = torch.empty_like(x)\n\n    if n_cols <= MAX_FUSED_COLS:\n        block_size = triton.next_power_of_2(n_cols)\n        num_warps, num_stages = _softmax_heuristic(block_size, n_cols)\n\n        if block_size <= 512 and n_rows >= 8192:\n            rows_per_program = min(max(1, 4096 // block_size), 8)\n            raw_warps = max(2, min((rows_per_program * block_size) // 256, 8))\n            multirow_warps = _round_down_pow2(raw_warps)\n            grid = (triton.cdiv(n_rows, rows_per_program),)\n            _softmax_fwd_multirow_kernel[grid](\n                y,\n                x,\n                x.stride(0),\n                y.stride(0),\n                n_cols,\n                n_rows,\n                BLOCK_SIZE=block_size,\n                ROWS_PER_PROGRAM=rows_per_program,\n                num_warps=multirow_warps,\n                num_stages=num_stages,\n            )\n        else:\n            grid = (n_rows,)\n            _softmax_fwd_kernel[grid](\n                y,\n                x,\n                x.stride(0),\n                y.stride(0),\n                n_cols,\n                BLOCK_SIZE=block_size,\n                num_warps=num_warps,\n                num_stages=num_stages,\n            )\n        return y\n\n    tile_size = LARGE_TILE\n    stats_warps, stats_stages = _softmax_heuristic(tile_size, tile_size)\n    row_max = torch.empty((n_rows,), device=x.device, dtype=torch.float32)\n    row_sum = torch.empty((n_rows,), device=x.device, dtype=torch.float32)\n\n    _softmax_online_stats_kernel[(n_rows,)](\n        row_max,\n        row_sum,\n        x,\n        x.stride(0),\n        n_cols,\n        TILE_SIZE=tile_size,\n        num_warps=stats_warps,\n        num_stages=max(1, min(stats_stages, 2)),\n    )\n\n    grid = (n_rows, triton.cdiv(n_cols, tile_size))\n    _softmax_apply_kernel[grid](\n        y,\n        x,\n        row_max,\n        row_sum,\n        x.stride(0),\n        y.stride(0),\n        n_cols,\n        TILE_SIZE=tile_size,\n        num_warps=stats_warps,\n        num_stages=1,\n    )\n    return y\n\n\ndef _softmax_backward_triton(grad_output: torch.Tensor, y: torch.Tensor) -> torch.Tensor:\n    m, n = grad_output.shape\n    grad_input = torch.empty_like(grad_output)\n\n    if n <= MAX_FUSED_COLS:\n        block_size = triton.next_power_of_2(n)\n        num_warps, num_stages = _softmax_heuristic(block_size, n)\n        _softmax_bwd_kernel[(m,)](\n            grad_input,\n            grad_output,\n            y,\n            grad_output.stride(0),\n            n,\n            BLOCK_SIZE=block_size,\n            num_warps=num_warps,\n            num_stages=num_stages,\n        )\n        return grad_input\n\n    tile_size = LARGE_TILE\n    num_warps, num_stages = _softmax_heuristic(tile_size, tile_size)\n    _softmax_bwd_tiled_kernel[(m,)](\n        grad_input,\n        grad_output,\n        y,\n        grad_output.stride(0),\n        n,\n        TILE_SIZE=tile_size,\n        num_warps=num_warps,\n        num_stages=max(1, min(num_stages, 2)),\n    )\n    return grad_input\n\n\nclass _TritonSoftmax(torch.autograd.Function):\n    @staticmethod\n    def forward(ctx, x):\n        y = _softmax_forward_triton(x)\n        ctx.save_for_backward(y)\n        return y\n\n    @staticmethod\n    def backward(ctx, grad_output):\n        (y,) = ctx.saved_tensors\n        grad_output = grad_output.contiguous()\n        return _softmax_backward_triton(grad_output, y)\n\n\ndef _softmax(x: torch.Tensor) -> torch.Tensor:\n    if not _can_use_triton(x):\n        return _torch_softmax_fallback(x)\n\n    x_in = x.contiguous() if x.stride(1) != 1 else x\n    if torch.is_grad_enabled() and x_in.requires_grad:\n        return _TritonSoftmax.apply(x_in)\n    return _softmax_forward_triton(x_in)\n\n\ndef run(*inputs):\n    x = inputs[0]\n    return _softmax(x)\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0d505cb1c78e22100069e3b4dccae08193a38a05958dea20e4",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 4550,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 10869,
+    "output_tokens_details": {
+      "reasoning_tokens": 7869
+    },
+    "total_tokens": 15419
+  },
+  "user": null
+}

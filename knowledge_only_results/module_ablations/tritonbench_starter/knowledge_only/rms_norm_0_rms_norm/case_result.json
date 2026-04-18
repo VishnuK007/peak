@@ -1,0 +1,213 @@
+{
+  "case": {
+    "case_id": "rms_norm@0",
+    "display_name": "rms_norm",
+    "metadata": {
+      "input_id": 0,
+      "operator": "rms_norm"
+    },
+    "prompt_contract": "Return a Python module that defines `run(*inputs)`.\nThe benchmark will load one TritonBench input sample and call `run(*inputs)`.\nThe result must match the TritonBench baseline backend for the same operator.\nTarget NVIDIA GPUs with Triton.",
+    "reference_source": "import argparse\nfrom typing import Callable, Generator, List, Optional, Tuple\n\nimport torch\nfrom tritonbench.utils.env_utils import is_hip\nfrom tritonbench.utils.python_utils import try_import\nfrom tritonbench.utils.triton_op import (\n    BenchmarkOperator,\n    Mode,\n    register_benchmark,\n    register_x_val,\n)\n\nfrom . import fused_triton\n\ntry:\n    from liger_kernel.transformers.rms_norm import LigerRMSNorm\nexcept ModuleNotFoundError:\n    LigerRMSNorm = None\n\ntry:\n    from .aiter import AITerRMSNorm\n\n    HAS_AITER = True\nexcept ModuleNotFoundError:\n    HAS_AITER = False\n\ntry:\n    from .quack import QuackRMSNorm\nexcept ModuleNotFoundError:\n    QuackRMSNorm = None\n\nwith try_import(\"HAS_TILELANG\"):\n    from .tilelang import TileLangRMSNorm\n\n\ndef parse_op_args(args: List[str]):\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\n        \"--M\",\n        type=int,\n        default=2048,\n        help=\"[Optional] Size of dimension 0 in input shape (integer), default: 2048\",\n    )\n    parser.add_argument(\n        \"--H\",\n        type=int,\n        help=\"[Optional] Hidden size dimension (integer)\",\n    )\n    return parser.parse_args(args)\n\n\n# Reference: https://github.com/linkedin/Liger-Kernel/\n# blob/main/benchmark/scripts/benchmark_rms_norm.py\n\n\nclass LlamaRMSNorm(torch.nn.Module):\n    def __init__(self, hidden_size, eps=1e-6):\n        \"\"\"\n        LlamaRMSNorm is equivalent to T5LayerNorm\n        \"\"\"\n        super().__init__()\n        self.weight = torch.nn.Parameter(torch.ones(hidden_size))\n        self.variance_epsilon = eps\n\n    def forward(self, hidden_states):\n        input_dtype = hidden_states.dtype\n        hidden_states = hidden_states.to(torch.float32)\n        variance = hidden_states.pow(2).mean(-1, keepdim=True)\n        hidden_states = hidden_states * torch.rsqrt(variance + self.variance_epsilon)\n        return self.weight * hidden_states.to(input_dtype)\n\n\nclass Operator(BenchmarkOperator):\n    def __init__(\n        self, tb_args: argparse.Namespace, extra_args: Optional[List[str]] = None\n    ):\n        super().__init__(tb_args, extra_args)\n        args = parse_op_args(self.extra_args)\n        self.M = args.M\n        self.H = args.H\n        self.eps = 1e-6\n        # they are generated later\n        self.llama_rms_op = None\n        self.liger_rms_op = None\n        if self.tb_args.rtol is None:\n            self.tb_args.rtol = 1e-5\n        if self.tb_args.atol is None:\n            self.tb_args.atol = 1e-4\n\n    def get_input_iter(self) -> Generator:\n        # If H is provided, use only that value; otherwise use the default range\n        if self.H is not None:\n            H_values = [self.H]\n        else:\n            H_values = [2**i for i in range(10, 16)]\n\n        requires_grad = self.mode in (Mode.BWD, Mode.FWD_BWD)\n\n        for H in H_values:\n            x_shape = (self.M, H)\n            _input = torch.randn(\n                x_shape,\n                dtype=self.dtype,\n                device=self.device,\n                requires_grad=requires_grad,\n            )\n            weight = torch.nn.Parameter(\n                torch.ones(H, dtype=self.dtype, device=self.device),\n                requires_grad=requires_grad,\n            )\n            yield H, _input, weight\n\n    @register_benchmark(baseline=True)\n    def llama_rms(self, H, input, weight) -> Callable:\n        module = LlamaRMSNorm(hidden_size=H, eps=self.eps).to(self.device)\n        module.weight = weight\n        self.llama_rms_op = module\n        return lambda: module(input)\n\n    @register_benchmark(enabled=LigerRMSNorm is not None)\n    def liger_rms(self, H, input, weight) -> Callable:\n        module = LigerRMSNorm(\n            hidden_size=H,\n            eps=self.eps,\n            in_place=False,\n        ).to(self.device)\n        module.weight = weight\n        self.liger_rms_op = module\n        return lambda: module(input)\n\n    @register_benchmark(enabled=QuackRMSNorm)\n    def quack_rms(self, H, input, weight) -> Callable:\n        module = QuackRMSNorm(hidden_size=H, eps=self.eps).to(self.device)\n        module.weight = weight\n        self.quack_rms_op = module\n        return lambda: module(input)\n\n    @register_benchmark()\n    def torch_compile_rms(self, H, input, weight) -> Callable:\n        module = LlamaRMSNorm(hidden_size=H, eps=self.eps).to(self.device)\n        module.weight = weight\n        self.llama_rms_op = module\n        compiled = torch.compile(module, mode=\"max-autotune-no-cudagraphs\")\n        return lambda: compiled(input)\n\n    @register_benchmark()\n    def triton_fused_rmsnorm(self, H, input, weight) -> Callable:\n        return lambda: fused_triton.rms_norm(input, H, weight, self.eps)\n\n    @register_benchmark(enabled=is_hip() and HAS_AITER)\n    def aiter(self, H, input, weight) -> Callable:\n        module = AITerRMSNorm(hidden_size=H, eps=self.eps).to(self.device)\n        module.weight = weight\n        self.aiter_rms_op = module\n        return lambda: module(input)\n\n    @register_benchmark(enabled=HAS_TILELANG)\n    def tilelang(self, H, input, weight) -> Callable:\n        module = TileLangRMSNorm(hidden_size=H, eps=self.eps).to(self.device)\n        module.weight = weight\n        return module(input)\n\n    @register_x_val(label=\"(M, H)\")\n    def get_x_val(self, example_inputs) -> Tuple[int, int]:\n        H = example_inputs[0]\n        return (self.M, H)\n",
+    "source_path": "/home/albyswims12/School/CSE_583/peak/external/tritonbench/tritonbench/operators/rms_norm/operator.py",
+    "suite_kind": "tritonbench",
+    "suite_name": "tritonbench_starter"
+  },
+  "output_dir": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm",
+  "selected_iteration": 0,
+  "selected_trajectory": 0,
+  "trajectories": [
+    {
+      "records": [
+        {
+          "action": "generate",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_000_generate.py",
+          "evaluation": {
+            "compiled": false,
+            "correctness": false,
+            "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+            "error_type": "TypeError",
+            "ok": false,
+            "peak_memory_bytes": null,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": false,
+              "correctness": false,
+              "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+              "error_type": "TypeError",
+              "ok": false,
+              "skip_reason": null,
+              "skipped": false
+            },
+            "ref_runtime_ms": null,
+            "runtime_ms": null,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": null
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_000_generate_eval.json",
+          "iteration": 0,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_000_generate_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_000_generate_response.json"
+        },
+        {
+          "action": "reflect",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_001_reflect.py",
+          "evaluation": {
+            "compiled": false,
+            "correctness": false,
+            "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+            "error_type": "TypeError",
+            "ok": false,
+            "peak_memory_bytes": null,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": false,
+              "correctness": false,
+              "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+              "error_type": "TypeError",
+              "ok": false,
+              "skip_reason": null,
+              "skipped": false
+            },
+            "ref_runtime_ms": null,
+            "runtime_ms": null,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": null
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_001_reflect_eval.json",
+          "iteration": 1,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_001_reflect_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_001_reflect_response.json"
+        },
+        {
+          "action": "reflect",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_002_reflect.py",
+          "evaluation": {
+            "compiled": false,
+            "correctness": false,
+            "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+            "error_type": "TypeError",
+            "ok": false,
+            "peak_memory_bytes": null,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": false,
+              "correctness": false,
+              "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+              "error_type": "TypeError",
+              "ok": false,
+              "skip_reason": null,
+              "skipped": false
+            },
+            "ref_runtime_ms": null,
+            "runtime_ms": null,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": null
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_002_reflect_eval.json",
+          "iteration": 2,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_002_reflect_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_002_reflect_response.json"
+        },
+        {
+          "action": "regenerate",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_003_regenerate.py",
+          "evaluation": {
+            "compiled": false,
+            "correctness": false,
+            "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+            "error_type": "TypeError",
+            "ok": false,
+            "peak_memory_bytes": null,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": false,
+              "correctness": false,
+              "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+              "error_type": "TypeError",
+              "ok": false,
+              "skip_reason": null,
+              "skipped": false
+            },
+            "ref_runtime_ms": null,
+            "runtime_ms": null,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": null
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_003_regenerate_eval.json",
+          "iteration": 3,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_003_regenerate_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_003_regenerate_response.json"
+        },
+        {
+          "action": "regenerate",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_004_regenerate.py",
+          "evaluation": {
+            "compiled": false,
+            "correctness": false,
+            "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+            "error_type": "TypeError",
+            "ok": false,
+            "peak_memory_bytes": null,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": false,
+              "correctness": false,
+              "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+              "error_type": "TypeError",
+              "ok": false,
+              "skip_reason": null,
+              "skipped": false
+            },
+            "ref_runtime_ms": null,
+            "runtime_ms": null,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": null
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_004_regenerate_eval.json",
+          "iteration": 4,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_004_regenerate_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_004_regenerate_response.json"
+        },
+        {
+          "action": "regenerate",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_005_regenerate.py",
+          "evaluation": {
+            "compiled": false,
+            "correctness": false,
+            "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+            "error_type": "TypeError",
+            "ok": false,
+            "peak_memory_bytes": null,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": false,
+              "correctness": false,
+              "error_message": "cannot assign 'torch.cuda.FloatTensor' as parameter 'weight' (torch.nn.Parameter or None expected)",
+              "error_type": "TypeError",
+              "ok": false,
+              "skip_reason": null,
+              "skipped": false
+            },
+            "ref_runtime_ms": null,
+            "runtime_ms": null,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": null
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_005_regenerate_eval.json",
+          "iteration": 5,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_005_regenerate_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/knowledge_only/rms_norm_0_rms_norm/trajectory_00/iter_005_regenerate_response.json"
+        }
+      ],
+      "selected_iteration": 0,
+      "trajectory_index": 0
+    }
+  ],
+  "variant_name": "knowledge_only"
+}

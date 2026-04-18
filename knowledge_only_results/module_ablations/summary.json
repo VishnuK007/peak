@@ -1,0 +1,36 @@
+{
+  "kernelbench_l1_smoke": {
+    "knowledge_only": {
+      "average_peak_memory_mib": 818.7916666666666,
+      "average_runtime_ms": 0.020239999999999998,
+      "average_speedup": 0.9992101212687258,
+      "call_accuracy": 1.0,
+      "evaluated_cases": 3,
+      "execution_accuracy": 1.0,
+      "fast_p": {
+        "0": 1.0,
+        "1": 0.6666666666666666,
+        "2": 0.0
+      },
+      "skipped_cases": 0,
+      "total_cases": 3
+    }
+  },
+  "tritonbench_starter": {
+    "knowledge_only": {
+      "average_peak_memory_mib": 1456.8505859375,
+      "average_runtime_ms": 3.9702186117259166,
+      "average_speedup": 0.9887376629481018,
+      "call_accuracy": 0.8571428571428571,
+      "evaluated_cases": 7,
+      "execution_accuracy": 0.8571428571428571,
+      "fast_p": {
+        "0": 0.8571428571428571,
+        "1": 0.0,
+        "2": 0.0
+      },
+      "skipped_cases": 0,
+      "total_cases": 7
+    }
+  }
+}

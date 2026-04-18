@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776530859,
+  "created_at": 1776530720,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_081616618efac6de0069e3b520024c81909aa07b9a694e33b7",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_081616618efac6de0069e3b52085688190b04f5d9d9e3d792c",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport torch.nn.functional as F\nimport triton\nimport triton.language as tl\n\n\n_SUPPORTED_DTYPES = {torch.float16, torch.bfloat16, torch.float32}\n\n\n@triton.jit\ndef _layer_norm_fwd_kernel(\n    x_ptr,\n    y_ptr,\n    w_ptr,\n    b_ptr,\n    M,\n    N,\n    stride_xm,\n    stride_ym,\n    eps,\n    HAS_WEIGHT: tl.constexpr,\n    HAS_BIAS: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n):\n    row = tl.program_id(0)\n    if row >= M:\n        return\n\n    x_row = x_ptr + row * stride_xm\n    y_row = y_ptr + row * stride_ym\n    offs = tl.arange(0, BLOCK_N)\n\n    sum_val = tl.zeros((), dtype=tl.float32)\n    sq_sum_val = tl.zeros((), dtype=tl.float32)\n\n    for start in tl.range(0, N, BLOCK_N):\n        cols = start + offs\n        mask = cols < N\n        x = tl.load(x_row + cols, mask=mask, other=0.0).to(tl.float32)\n        sum_val += tl.sum(x, axis=0)\n        sq_sum_val += tl.sum(x * x, axis=0)\n\n    n_f = tl.cast(N, tl.float32)\n    mean = sum_val / n_f\n    var = sq_sum_val / n_f - mean * mean\n    rstd = tl.rsqrt(var + eps)\n\n    for start in tl.range(0, N, BLOCK_N):\n        cols = start + offs\n        mask = cols < N\n        x = tl.load(x_row + cols, mask=mask, other=0.0).to(tl.float32)\n        y = (x - mean) * rstd\n\n        if HAS_WEIGHT:\n            w = tl.load(w_ptr + cols, mask=mask, other=1.0).to(tl.float32)\n            y = y * w\n        if HAS_BIAS:\n            b = tl.load(b_ptr + cols, mask=mask, other=0.0).to(tl.float32)\n            y = y + b\n\n        tl.store(y_row + cols, y, mask=mask)\n\n\ndef _normalize_shape_ok(x, normalized_shape):\n    if isinstance(normalized_shape, int):\n        return normalized_shape == x.shape[-1]\n    if isinstance(normalized_shape, torch.Size):\n        normalized_shape = tuple(normalized_shape)\n    if isinstance(normalized_shape, (tuple, list)):\n        return len(normalized_shape) == 1 and normalized_shape[0] == x.shape[-1]\n    return False\n\n\ndef _can_use_triton(x, normalized_shape, weight, bias):\n    if not isinstance(x, torch.Tensor):\n        return False\n    if not x.is_cuda:\n        return False\n    if x.dtype not in _SUPPORTED_DTYPES:\n        return False\n    if x.numel() == 0 or x.shape[-1] == 0:\n        return False\n    if not _normalize_shape_ok(x, normalized_shape):\n        return False\n    if x.stride(-1) != 1:\n        return False\n    if weight is not None:\n        if not isinstance(weight, torch.Tensor):\n            return False\n        if weight.device != x.device or weight.dtype != x.dtype:\n            return False\n        if weight.ndim != 1 or weight.numel() != x.shape[-1]:\n            return False\n        if not weight.is_contiguous():\n            return False\n    if bias is not None:\n        if not isinstance(bias, torch.Tensor):\n            return False\n        if bias.device != x.device or bias.dtype != x.dtype:\n            return False\n        if bias.ndim != 1 or bias.numel() != x.shape[-1]:\n            return False\n        if not bias.is_contiguous():\n            return False\n    return True\n\n\ndef _choose_config(N, dtype):\n    if N <= 128:\n        return 128, 2, 2\n    if N <= 256:\n        return 256, 4, 2\n    if N <= 1024:\n        return (512 if dtype != torch.float32 else 256), 4, 2\n    if N <= 4096:\n        return 512, 8, 2\n    return 512, 8, 1\n\n\ndef _layer_norm_forward_triton(x, weight, bias, eps):\n    orig_shape = x.shape\n    N = orig_shape[-1]\n    M = x.numel() // N\n\n    x2d = x.reshape(M, N)\n    y2d = torch.empty_like(x2d)\n\n    if weight is None:\n        weight = torch.empty(1, device=x.device, dtype=x.dtype)\n    if bias is None:\n        bias = torch.empty(1, device=x.device, dtype=x.dtype)\n\n    block_n, num_warps, num_stages = _choose_config(N, x.dtype)\n    grid = (M,)\n\n    _layer_norm_fwd_kernel[grid](\n        x2d,\n        y2d,\n        weight,\n        bias,\n        M,\n        N,\n        x2d.stride(0),\n        y2d.stride(0),\n        float(eps),\n        HAS_WEIGHT=weight.numel() == N,\n        HAS_BIAS=bias.numel() == N,\n        BLOCK_N=block_n,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n    return y2d.reshape(orig_shape)\n\n\nclass _LayerNormAutograd(torch.autograd.Function):\n    @staticmethod\n    def forward(ctx, x, weight, bias, eps):\n        ctx.eps = float(eps)\n        ctx.has_weight = weight is not None\n        ctx.has_bias = bias is not None\n\n        save_w = weight if weight is not None else x.new_empty(0)\n        save_b = bias if bias is not None else x.new_empty(0)\n        ctx.save_for_backward(x, save_w, save_b)\n\n        return _layer_norm_forward_triton(x, weight, bias, ctx.eps)\n\n    @staticmethod\n    def backward(ctx, grad_out):\n        x, save_w, save_b = ctx.saved_tensors\n        weight = save_w if ctx.has_weight else None\n        bias = save_b if ctx.has_bias else None\n\n        with torch.enable_grad():\n            x_ = x.detach().requires_grad_(ctx.needs_input_grad[0])\n\n            inputs = [x_]\n            grad_targets = [x_]\n\n            w_ = None\n            b_ = None\n\n            if ctx.has_weight:\n                w_ = weight.detach().requires_grad_(ctx.needs_input_grad[1])\n                inputs.append(w_)\n                grad_targets.append(w_)\n            if ctx.has_bias:\n                b_ = bias.detach().requires_grad_(ctx.needs_input_grad[2])\n                inputs.append(b_)\n                grad_targets.append(b_)\n\n            y = F.layer_norm(x_, (x.shape[-1],), w_, b_, ctx.eps)\n            grads = torch.autograd.grad(\n                y,\n                grad_targets,\n                grad_out,\n                allow_unused=True,\n                retain_graph=False,\n            )\n\n        gx = grads[0]\n        idx = 1\n        gw = None\n        gb = None\n        if ctx.has_weight:\n            gw = grads[idx]\n            idx += 1\n        if ctx.has_bias:\n            gb = grads[idx]\n\n        return gx, gw, gb, None\n\n\ndef run(*inputs):\n    if len(inputs) != 5:\n        return F.layer_norm(*inputs)\n\n    x, normalized_shape, weight, bias, eps = inputs\n\n    if not _can_use_triton(x, normalized_shape, weight, bias):\n        return F.layer_norm(x, normalized_shape, weight, bias, eps)\n\n    return _LayerNormAutograd.apply(x, weight, bias, eps)\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_081616618efac6de0069e3b59b009c8190ad08b23dfc7fc0ea",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 2361,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 9144,
+    "output_tokens_details": {
+      "reasoning_tokens": 7458
+    },
+    "total_tokens": 11505
+  },
+  "user": null
+}

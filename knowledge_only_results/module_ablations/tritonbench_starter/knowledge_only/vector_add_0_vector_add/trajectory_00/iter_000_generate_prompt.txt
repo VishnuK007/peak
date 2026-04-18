@@ -1,0 +1,158 @@
+[SYSTEM]
+You are PEAK, an expert Triton kernel optimization agent for NVIDIA GPUs.
+
+Rules:
+- Return a single complete Python module in one fenced Python code block.
+- Do not include explanations outside the code block.
+- Preserve semantics exactly.
+- Prefer Triton kernels over pure PyTorch rewrites when you optimize.
+- Avoid placeholder code, TODOs, pseudocode, or omitted functions.
+
+
+[USER]
+Benchmark suite: tritonbench_starter (tritonbench)
+
+Case: vector_add
+
+Return a Python module that defines `run(*inputs)`.
+The benchmark will load one TritonBench input sample and call `run(*inputs)`.
+The result must match the TritonBench baseline backend for the same operator.
+Target NVIDIA GPUs with Triton.
+
+Reference source:
+```python
+from typing import Generator, List
+
+import torch
+import triton
+from tritonbench.utils.triton_op import (
+    BenchmarkOperator,
+    BenchmarkOperatorMetrics,
+    register_benchmark,
+    register_metric,
+)
+
+from .kernels import triton_add_kernel
+
+
+class Operator(BenchmarkOperator):
+    DEFAULT_METRICS = ["latency", "gbps"]
+    FWD_ONLY = True
+    is_compute_bound = False
+
+    @register_metric()
+    def gbps(self, fn, example_inputs, metrics: BenchmarkOperatorMetrics):
+        def normalize(lat):
+            return (
+                3
+                * example_inputs[0].element_size()
+                * example_inputs[0].numel()
+                / lat
+                * 1e-6
+            )
+
+        return (
+            normalize(metrics.latency),
+            normalize(metrics.latency.max),
+            normalize(metrics.latency.min),
+        )
+
+    @register_benchmark()
+    def triton_add(self, x: torch.Tensor, y: torch.Tensor):
+        # We need to preallocate the output.
+        output = torch.empty_like(x)
+        n_elements = output.numel()
+        # The SPMD launch grid denotes the number of kernel instances that run in parallel.
+        # It is analogous to CUDA launch grids. It can be either Tuple[int], or Callable(metaparameters) -> Tuple[int].
+        # In this case, we use a 1D grid where the size is the number of blocks:
+        grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
+        # NOTE:
+        #  - Each torch.tensor object is implicitly converted into a pointer to its first element.
+        #  - `triton.jit`'ed functions can be indexed with a launch grid to obtain a callable GPU kernel.
+        #  - Don't forget to pass meta-parameters as keywords arguments.
+
+        def _inner():
+            triton_add_kernel[grid](x, y, output, n_elements, BLOCK_SIZE=1024)
+            return output
+
+        return _inner
+
+    @register_benchmark(baseline=True)
+    def torch_add(self, x: torch.Tensor, y: torch.Tensor):
+        return lambda: x + y
+
+    @register_benchmark()
+    def torch_compile_add(self, x: torch.Tensor, y: torch.Tensor):
+        @torch.compile(mode="max-autotune-no-cudagraphs")
+        def _inner(x, y):
+            return x + y
+
+        return lambda: _inner(x, y)
+
+    def get_x_vals(self) -> List[int]:
+        return [2**i for i in range(12, 28, 1)]
+
+    def get_x_val(self, example_inputs):
+        return len(example_inputs[0])
+
+    def plot(self):
+        @triton.testing.perf_report(
+            triton.testing.Benchmark(
+                x_names=["size"],  # Argument names to use as an x-axis for the plot.
+                x_vals=self.output.x_vals,  # Different possible values for `x_name`.
+                x_log=True,  # x axis is logarithmic.
+                line_arg="provider",  # Argument name whose value corresponds to a different line in the plot.
+                line_vals=[
+                    "torch_add",
+                    "triton_add",
+                ],  # Possible values for `line_arg`.
+                line_names=["Torch", "Triton"],  # Label name for the lines.
+                styles=[("blue", "-"), ("green", "-")],  # Line styles.
+                ylabel="GB/s",  # Label name for the y-axis.
+                plot_name="vector-add-performance",  # Name for the plot. Used also as a file name for saving the plot.
+                args={},  # Values for function arguments not in `x_names` and `y_name`.
+            )
+        )
+        def _plot(size, provider):
+            gbps, max_gbps, min_gbps = self.output.get_y_vals(size, provider, "gbps")
+            return gbps, max_gbps, min_gbps
+
+        _plot.run(show_plots=True, print_data=True, save_path="/tmp/vector_add")
+
+    def get_input_iter(self) -> Generator:
+        for size in self.get_x_vals():
+            x = torch.rand(size, device=self.device, dtype=self.dtype)
+            y = torch.rand(size, device=self.device, dtype=self.dtype)
+            yield x, y
+```
+
+NVIDIA Triton guidance:
+Use these constraints when generating Triton for NVIDIA GPUs:
+
+- Reduce global memory traffic first. Prefer fused kernels and direct read/write patterns over extra staging tensors.
+- Keep accesses coalesced. Favor contiguous loads/stores along the fastest-changing dimension.
+- Choose block sizes as multiples of the warp size (32) when practical.
+- Treat `num_warps`, `num_stages`, tile sizes, and vector widths as optimization knobs, not constants.
+- Use masking for ragged edges instead of unsafe bounds assumptions.
+- Accumulate reductions in higher precision when numerical drift is plausible.
+- Avoid excessive register pressure. A larger tile is not automatically better if it hurts occupancy or spills.
+- Reuse data through shared-memory-like tiling behavior only when it actually reduces bandwidth pressure.
+- Favor persistent or split-K style rewrites only when the workload shape justifies them.
+- When the kernel is bandwidth-bound, prioritize bytes moved and memory ordering over extra arithmetic tricks.
+- When the kernel is compute-bound, increase arithmetic intensity and reduce synchronization overhead.
+- Emit code that is shape-robust: no hardcoded dimensions unless the benchmark contract explicitly permits specialization.
+- Keep wrapper logic minimal. The primary optimization should live in the Triton kernel and launch configuration.
+- Preserve exact semantics relative to the reference implementation before chasing speed.
+
+Target GPU: NVIDIA GeForce RTX 3070 Laptop GPU
+Architecture: Ampere
+Prompt notes:
+- Treat this as a mobile Ampere target with materially tighter thermal and power limits than datacenter GPUs.
+- Bias toward moderate tile sizes and launch settings that avoid register spill and excessive shared-memory pressure.
+- Assume around 8 GB of VRAM on many systems, so keep working sets, temporary buffers, and fusion choices memory-aware.
+- Prefer robust kernels that perform reasonably across shapes instead of H100-style large-tile assumptions.
+
+Output requirements:
+- Emit only one Python code block.
+- The module must satisfy the benchmark contract above.
+- Keep imports self-contained.
