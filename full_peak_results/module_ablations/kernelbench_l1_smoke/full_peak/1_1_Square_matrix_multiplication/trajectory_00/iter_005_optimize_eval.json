@@ -1,0 +1,30 @@
+{
+  "compiled": true,
+  "correctness": true,
+  "error_message": null,
+  "error_type": null,
+  "ok": true,
+  "peak_memory_bytes": 142737408,
+  "raw": {
+    "bridge_returncode": 0,
+    "compiled": true,
+    "correctness": true,
+    "metadata": {
+      "correctness_trials": "(5 / 5)",
+      "device": "cuda:0",
+      "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU"
+    },
+    "ok": true,
+    "peak_memory_bytes": 142737408,
+    "ref_runtime_ms": 0.0365,
+    "runtime_ms": 0.032100000000000004,
+    "skip_reason": null,
+    "skipped": false,
+    "speedup": 1.1370716510903425
+  },
+  "ref_runtime_ms": 0.0365,
+  "runtime_ms": 0.032100000000000004,
+  "skip_reason": null,
+  "skipped": false,
+  "speedup": 1.1370716510903425
+}

@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776479250,
+  "created_at": 1776479134,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_03c1748f907427520069e2eb9e331081979e5b4da4e24fd09a",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_03c1748f907427520069e2eb9e77888197a3aea0fde85ffed5",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport torch.nn as nn\nimport triton\nimport triton.language as tl\n\n\n@triton.jit\ndef _bmm_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    batch,\n    m,\n    n,\n    k,\n    stride_ab,\n    stride_am,\n    stride_ak,\n    stride_bb,\n    stride_bk,\n    stride_bn,\n    stride_cb,\n    stride_cm,\n    stride_cn,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    GROUP_M: tl.constexpr,\n    EVEN_K: tl.constexpr,\n):\n    pid = tl.program_id(axis=0)\n    pid_batch = tl.program_id(axis=1)\n\n    num_pid_m = tl.cdiv(m, BLOCK_M)\n    num_pid_n = tl.cdiv(n, BLOCK_N)\n\n    num_pid_in_group = GROUP_M * num_pid_n\n    group_id = pid // num_pid_in_group\n    first_pid_m = group_id * GROUP_M\n    group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)\n\n    pid_in_group = pid % num_pid_in_group\n    pid_m = first_pid_m + (pid_in_group % group_size_m)\n    pid_n = pid_in_group // group_size_m\n\n    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n    offs_k = tl.arange(0, BLOCK_K)\n\n    a_batch_ptr = a_ptr + pid_batch * stride_ab\n    b_batch_ptr = b_ptr + pid_batch * stride_bb\n    c_batch_ptr = c_ptr + pid_batch * stride_cb\n\n    a_ptrs = a_batch_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak\n    b_ptrs = b_batch_ptr + offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn\n\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n\n    for _ in range(0, tl.cdiv(k, BLOCK_K)):\n        if EVEN_K:\n            a = tl.load(a_ptrs, mask=offs_m[:, None] < m, other=0.0)\n            b = tl.load(b_ptrs, mask=offs_n[None, :] < n, other=0.0)\n        else:\n            k_offsets = offs_k\n            a = tl.load(\n                a_ptrs,\n                mask=(offs_m[:, None] < m) & (k_offsets[None, :] < k),\n                other=0.0,\n            )\n            b = tl.load(\n                b_ptrs,\n                mask=(k_offsets[:, None] < k) & (offs_n[None, :] < n),\n                other=0.0,\n            )\n        acc += tl.dot(a, b)\n        a_ptrs += BLOCK_K * stride_ak\n        b_ptrs += BLOCK_K * stride_bk\n        offs_k += BLOCK_K\n\n    c_ptrs = c_batch_ptr + offs_m[:, None] * stride_cm + offs_n[None, :] * stride_cn\n    c_mask = (offs_m[:, None] < m) & (offs_n[None, :] < n)\n    tl.store(c_ptrs, acc, mask=c_mask)\n\n\ndef _can_use_triton_bmm(a: torch.Tensor, b: torch.Tensor) -> bool:\n    if not (a.is_cuda and b.is_cuda):\n        return False\n    if a.device != b.device:\n        return False\n    if a.dim() != 3 or b.dim() != 3:\n        return False\n    if a.shape[0] != b.shape[0] or a.shape[2] != b.shape[1]:\n        return False\n    if a.dtype != b.dtype:\n        return False\n    if a.dtype not in (torch.float16, torch.bfloat16, torch.float32):\n        return False\n    if a.numel() == 0 or b.numel() == 0:\n        return False\n    if any(s < 0 for s in a.stride()) or any(s < 0 for s in b.stride()):\n        return False\n    return True\n\n\ndef _select_kernel_config(a: torch.Tensor, b: torch.Tensor):\n    _, m, k = a.shape\n    _, _, n = b.shape\n    dtype = a.dtype\n\n    if dtype in (torch.float16, torch.bfloat16):\n        if n >= 128 and k >= 64:\n            return {\n                \"BLOCK_M\": 64,\n                \"BLOCK_N\": 128,\n                \"BLOCK_K\": 32,\n                \"GROUP_M\": 8,\n                \"num_warps\": 8,\n                \"num_stages\": 4,\n            }\n        return {\n            \"BLOCK_M\": 64,\n            \"BLOCK_N\": 64,\n            \"BLOCK_K\": 32,\n            \"GROUP_M\": 8,\n            \"num_warps\": 4,\n            \"num_stages\": 3,\n        }\n\n    if n >= 128 and k >= 64:\n        return {\n            \"BLOCK_M\": 64,\n            \"BLOCK_N\": 128,\n            \"BLOCK_K\": 32,\n            \"GROUP_M\": 8,\n            \"num_warps\": 8,\n            \"num_stages\": 4,\n        }\n    return {\n        \"BLOCK_M\": 64,\n        \"BLOCK_N\": 64,\n        \"BLOCK_K\": 32,\n        \"GROUP_M\": 8,\n        \"num_warps\": 4,\n        \"num_stages\": 3,\n    }\n\n\ndef _triton_bmm(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n    batch, m, k = a.shape\n    _, _, n = b.shape\n\n    out = torch.empty((batch, m, n), device=a.device, dtype=a.dtype)\n    cfg = _select_kernel_config(a, b)\n\n    grid = lambda meta: (\n        triton.cdiv(m, meta[\"BLOCK_M\"]) * triton.cdiv(n, meta[\"BLOCK_N\"]),\n        batch,\n    )\n\n    with torch.cuda.device(a.device):\n        _bmm_kernel[grid](\n            a,\n            b,\n            out,\n            batch,\n            m,\n            n,\n            k,\n            a.stride(0),\n            a.stride(1),\n            a.stride(2),\n            b.stride(0),\n            b.stride(1),\n            b.stride(2),\n            out.stride(0),\n            out.stride(1),\n            out.stride(2),\n            BLOCK_M=cfg[\"BLOCK_M\"],\n            BLOCK_N=cfg[\"BLOCK_N\"],\n            BLOCK_K=cfg[\"BLOCK_K\"],\n            GROUP_M=cfg[\"GROUP_M\"],\n            EVEN_K=(k % cfg[\"BLOCK_K\"] == 0),\n            num_warps=cfg[\"num_warps\"],\n            num_stages=cfg[\"num_stages\"],\n        )\n    return out\n\n\ndef _bmm_dispatch(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n    if _can_use_triton_bmm(a, b):\n        return _triton_bmm(a, b)\n    return torch.bmm(a, b)\n\n\nclass _BMMAutogradFunction(torch.autograd.Function):\n    @staticmethod\n    def forward(ctx, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n        ctx.save_for_backward(a, b)\n        return _bmm_dispatch(a, b)\n\n    @staticmethod\n    def backward(ctx, grad_output: torch.Tensor):\n        a, b = ctx.saved_tensors\n        grad_a = grad_b = None\n\n        if ctx.needs_input_grad[0]:\n            grad_a = torch.bmm(grad_output, b.transpose(1, 2))\n        if ctx.needs_input_grad[1]:\n            grad_b = torch.bmm(a.transpose(1, 2), grad_output)\n\n        return grad_a, grad_b\n\n\nclass ModelNew(nn.Module):\n    \"\"\"\n    Performs batched matrix multiplication (C = A * B) where A, B, and C have the same batch dimension.\n    \"\"\"\n\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        if A.requires_grad or B.requires_grad:\n            return _BMMAutogradFunction.apply(A, B)\n        return _bmm_dispatch(A, B)\n\n\nbatch_size = 128\nm = 128 * 4\nk = 256 * 4\nn = 512 * 4\n\n\ndef get_inputs():\n    A = torch.rand(batch_size, m, k)\n    B = torch.rand(batch_size, k, n)\n    return [A, B]\n\n\ndef get_init_inputs():\n    return []\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_03c1748f907427520069e2ec0189d081978714ac0d2bcac228",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 1461,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 8771,
+    "output_tokens_details": {
+      "reasoning_tokens": 6892
+    },
+    "total_tokens": 10232
+  },
+  "user": null
+}

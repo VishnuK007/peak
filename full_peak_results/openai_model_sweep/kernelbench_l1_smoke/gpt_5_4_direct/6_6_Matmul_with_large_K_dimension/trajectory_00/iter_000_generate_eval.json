@@ -1,0 +1,33 @@
+{
+  "compiled": true,
+  "correctness": false,
+  "error_message": null,
+  "error_type": null,
+  "ok": true,
+  "peak_memory_bytes": 3230531584,
+  "raw": {
+    "bridge_returncode": 0,
+    "compiled": true,
+    "correctness": false,
+    "metadata": {
+      "avg_difference": "['933.836914', '933.763428', '933.736023', '933.867554', '933.770996']",
+      "correctness_issue": "Output mismatch",
+      "correctness_trials": "(0 / 5)",
+      "device": "cuda:0",
+      "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU",
+      "max_difference": "['938.726562', '938.851562', '938.765625', '938.726562', '938.507812']"
+    },
+    "ok": true,
+    "peak_memory_bytes": 3230531584,
+    "ref_runtime_ms": 0.00916,
+    "runtime_ms": null,
+    "skip_reason": null,
+    "skipped": false,
+    "speedup": null
+  },
+  "ref_runtime_ms": 0.00916,
+  "runtime_ms": null,
+  "skip_reason": null,
+  "skipped": false,
+  "speedup": null
+}

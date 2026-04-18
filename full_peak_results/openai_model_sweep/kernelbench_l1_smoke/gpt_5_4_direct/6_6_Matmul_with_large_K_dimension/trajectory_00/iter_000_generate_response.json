@@ -1,0 +1,72 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776468119,
+  "created_at": 1776468103,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_02d56d582eaf70e00069e2c08764b48193b1c0ec72e049304a",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 20000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport torch.nn as nn\n\ntry:\n    import triton\n    import triton.language as tl\n    _HAS_TRITON = True\nexcept Exception:\n    _HAS_TRITON = False\n\n\nif _HAS_TRITON:\n    @triton.autotune(\n        configs=[\n            triton.Config(\n                {\n                    \"BLOCK_M\": 64,\n                    \"BLOCK_N\": 64,\n                    \"BLOCK_K\": 32,\n                    \"GROUP_M\": 8,\n                },\n                num_warps=4,\n                num_stages=3,\n            ),\n            triton.Config(\n                {\n                    \"BLOCK_M\": 64,\n                    \"BLOCK_N\": 128,\n                    \"BLOCK_K\": 32,\n                    \"GROUP_M\": 8,\n                },\n                num_warps=8,\n                num_stages=3,\n            ),\n            triton.Config(\n                {\n                    \"BLOCK_M\": 128,\n                    \"BLOCK_N\": 64,\n                    \"BLOCK_K\": 32,\n                    \"GROUP_M\": 8,\n                },\n                num_warps=8,\n                num_stages=3,\n            ),\n            triton.Config(\n                {\n                    \"BLOCK_M\": 128,\n                    \"BLOCK_N\": 128,\n                    \"BLOCK_K\": 32,\n                    \"GROUP_M\": 8,\n                },\n                num_warps=8,\n                num_stages=4,\n            ),\n            triton.Config(\n                {\n                    \"BLOCK_M\": 64,\n                    \"BLOCK_N\": 64,\n                    \"BLOCK_K\": 64,\n                    \"GROUP_M\": 8,\n                },\n                num_warps=4,\n                num_stages=4,\n            ),\n            triton.Config(\n                {\n                    \"BLOCK_M\": 64,\n                    \"BLOCK_N\": 128,\n                    \"BLOCK_K\": 64,\n                    \"GROUP_M\": 8,\n                },\n                num_warps=8,\n                num_stages=4,\n            ),\n            triton.Config(\n                {\n                    \"BLOCK_M\": 128,\n                    \"BLOCK_N\": 64,\n                    \"BLOCK_K\": 64,\n                    \"GROUP_M\": 8,\n                },\n                num_warps=8,\n                num_stages=4,\n            ),\n            triton.Config(\n                {\n                    \"BLOCK_M\": 128,\n                    \"BLOCK_N\": 128,\n                    \"BLOCK_K\": 64,\n                    \"GROUP_M\": 8,\n                },\n                num_warps=8,\n                num_stages=5,\n            ),\n        ],\n        key=[\"M\", \"N\", \"K\"],\n    )\n    @triton.jit\n    def _matmul_kernel(\n        a_ptr,\n        b_ptr,\n        c_ptr,\n        M,\n        N,\n        K,\n        stride_am,\n        stride_ak,\n        stride_bk,\n        stride_bn,\n        stride_cm,\n        stride_cn,\n        BLOCK_M: tl.constexpr,\n        BLOCK_N: tl.constexpr,\n        BLOCK_K: tl.constexpr,\n        GROUP_M: tl.constexpr,\n    ):\n        pid = tl.program_id(axis=0)\n        num_pid_m = tl.cdiv(M, BLOCK_M)\n        num_pid_n = tl.cdiv(N, BLOCK_N)\n        num_pid_in_group = GROUP_M * num_pid_n\n        group_id = pid // num_pid_in_group\n        first_pid_m = group_id * GROUP_M\n        group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)\n        pid_m = first_pid_m + (pid % group_size_m)\n        pid_n = (pid % num_pid_in_group) // group_size_m\n\n        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n        offs_k = tl.arange(0, BLOCK_K)\n\n        a_ptrs = a_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak\n        b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn\n\n        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n\n        for k0 in range(0, tl.cdiv(K, BLOCK_K)):\n            k_offsets = k0 * BLOCK_K + offs_k\n            a_mask = (offs_m[:, None] < M) & (k_offsets[None, :] < K)\n            b_mask = (k_offsets[:, None] < K) & (offs_n[None, :] < N)\n            a = tl.load(a_ptrs, mask=a_mask, other=0.0)\n            b = tl.load(b_ptrs, mask=b_mask, other=0.0)\n            acc = tl.dot(a, b, acc)\n            a_ptrs += BLOCK_K * stride_ak\n            b_ptrs += BLOCK_K * stride_bk\n\n        offs_cm = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n        offs_cn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n        c_ptrs = c_ptr + offs_cm[:, None] * stride_cm + offs_cn[None, :] * stride_cn\n        c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)\n        tl.store(c_ptrs, acc, mask=c_mask)\n\n\ndef _triton_matmul(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n    if (\n        not _HAS_TRITON\n        or not a.is_cuda\n        or not b.is_cuda\n        or a.dim() != 2\n        or b.dim() != 2\n        or a.shape[1] != b.shape[0]\n    ):\n        return torch.matmul(a, b)\n\n    if a.dtype != torch.float32 or b.dtype != torch.float32:\n        return torch.matmul(a, b)\n\n    if a.stride(1) != 1 or b.stride(1) != 1:\n        return torch.matmul(a, b)\n\n    M, K = a.shape\n    _, N = b.shape\n    c = torch.empty((M, N), device=a.device, dtype=torch.float32)\n\n    grid = lambda META: (triton.cdiv(M, META[\"BLOCK_M\"]) * triton.cdiv(N, META[\"BLOCK_N\"]),)\n\n    _matmul_kernel[grid](\n        a,\n        b,\n        c,\n        M,\n        N,\n        K,\n        a.stride(0),\n        a.stride(1),\n        b.stride(0),\n        b.stride(1),\n        c.stride(0),\n        c.stride(1),\n    )\n    return c\n\n\nclass ModelNew(nn.Module):\n    \"\"\"\n    Simple model that performs a single matrix multiplication (C = A * B) with a large K dimension\n    \"\"\"\n\n    def __init__(self):\n        super(ModelNew, self).__init__()\n\n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        return _triton_matmul(A, B)\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_02d56d582eaf70e00069e2c087eb9481939c6f4f6f7b9bd4d1",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "none",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 0.1,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 392,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 1497,
+    "output_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "total_tokens": 1889
+  },
+  "user": null
+}

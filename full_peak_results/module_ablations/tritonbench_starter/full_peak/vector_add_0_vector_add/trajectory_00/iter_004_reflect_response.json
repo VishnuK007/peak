@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776481524,
+  "created_at": 1776481496,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_03f2578d7e619b9b0069e2f4d7f9748195afd821b06325fbfa",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_03f2578d7e619b9b0069e2f4d85a8c81959fc27e5f94481c25",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport triton\nimport triton.language as tl\n\n\n_SUPPORTED_TRITON_DTYPES = {\n    torch.float16,\n    torch.float32,\n    torch.float64,\n    torch.bfloat16,\n    torch.int32,\n    torch.int64,\n}\n\n\n@triton.jit\ndef _vector_add_kernel(\n    x_ptr,\n    y_ptr,\n    out_ptr,\n    n_elements,\n    BLOCK_SIZE: tl.constexpr,\n):\n    pid = tl.program_id(axis=0)\n    offsets = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)\n    mask = offsets < n_elements\n\n    x = tl.load(x_ptr + offsets, mask=mask, other=0)\n    y = tl.load(y_ptr + offsets, mask=mask, other=0)\n    tl.store(out_ptr + offsets, x + y, mask=mask)\n\n\ndef _can_use_triton(x: torch.Tensor, y: torch.Tensor) -> bool:\n    if not isinstance(x, torch.Tensor) or not isinstance(y, torch.Tensor):\n        return False\n    if not x.is_cuda or not y.is_cuda:\n        return False\n    if x.device != y.device:\n        return False\n    if x.layout != torch.strided or y.layout != torch.strided:\n        return False\n    if x.dtype != y.dtype:\n        return False\n    if x.dtype not in _SUPPORTED_TRITON_DTYPES:\n        return False\n    if x.shape != y.shape:\n        return False\n    if not x.is_contiguous() or not y.is_contiguous():\n        return False\n    if torch.is_grad_enabled() and (x.requires_grad or y.requires_grad):\n        return False\n    return True\n\n\ndef _pick_config(n_elements: int, element_size: int):\n    if element_size >= 8:\n        if n_elements >= 1 << 18:\n            return 256, 4, 2\n        if n_elements >= 1 << 12:\n            return 256, 4, 2\n        return 128, 2, 2\n\n    if n_elements >= 1 << 20:\n        return 512, 8, 2\n    if n_elements >= 1 << 14:\n        return 256, 4, 2\n    return 128, 2, 2\n\n\ndef run(*inputs):\n    if len(inputs) != 2:\n        raise TypeError(f\"run expected 2 inputs, got {len(inputs)}\")\n\n    x, y = inputs\n\n    if not _can_use_triton(x, y):\n        return torch.add(x, y)\n\n    n_elements = x.numel()\n    if n_elements == 0:\n        return torch.empty_like(x)\n\n    if n_elements * x.element_size() <= 16384:\n        return torch.add(x, y)\n\n    out = torch.empty_like(x)\n    block_size, num_warps, num_stages = _pick_config(n_elements, x.element_size())\n    grid = (triton.cdiv(n_elements, block_size),)\n\n    _vector_add_kernel[grid](\n        x,\n        y,\n        out,\n        n_elements,\n        BLOCK_SIZE=block_size,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n    return out\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_03f2578d7e619b9b0069e2f4eec6c08195b690cca2bf98fca6",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 1792,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 2216,
+    "output_tokens_details": {
+      "reasoning_tokens": 1520
+    },
+    "total_tokens": 4008
+  },
+  "user": null
+}

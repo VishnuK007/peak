@@ -1,0 +1,72 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776468218,
+  "created_at": 1776468210,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_0e215b6cee9037910069e2c0f265e88196ba501a91f13bff6c",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 20000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport triton\nimport triton.language as tl\n\n\n@triton.jit\ndef _rms_norm_kernel(\n    x_ptr,\n    w_ptr,\n    y_ptr,\n    stride_xm,\n    stride_xh,\n    stride_ym,\n    stride_yh,\n    H,\n    eps,\n    BLOCK_SIZE: tl.constexpr,\n):\n    pid = tl.program_id(0)\n    offs = tl.arange(0, BLOCK_SIZE)\n    mask = offs < H\n\n    x_row_ptr = x_ptr + pid * stride_xm + offs * stride_xh\n    y_row_ptr = y_ptr + pid * stride_ym + offs * stride_yh\n\n    x = tl.load(x_row_ptr, mask=mask, other=0.0).to(tl.float32)\n    w = tl.load(w_ptr + offs, mask=mask, other=0.0).to(tl.float32)\n\n    var = tl.sum(x * x, axis=0) / H\n    rstd = tl.rsqrt(var + eps)\n    y = x * rstd * w\n\n    tl.store(y_row_ptr, y, mask=mask)\n\n\ndef _next_power_of_2(n: int) -> int:\n    if n <= 1:\n        return 1\n    return 1 << (n - 1).bit_length()\n\n\ndef run(*inputs):\n    if len(inputs) != 3:\n        raise ValueError(f\"Expected 3 inputs (H, input, weight), got {len(inputs)}\")\n\n    H, x, weight = inputs\n    eps = 1e-6\n\n    if not isinstance(H, int):\n        H = int(H)\n\n    if x.ndim != 2:\n        raise ValueError(f\"Expected input to be 2D, got shape {tuple(x.shape)}\")\n    if weight.ndim != 1:\n        raise ValueError(f\"Expected weight to be 1D, got shape {tuple(weight.shape)}\")\n    if x.shape[1] != H or weight.shape[0] != H:\n        raise ValueError(\n            f\"Shape mismatch: input shape={tuple(x.shape)}, weight shape={tuple(weight.shape)}, H={H}\"\n        )\n\n    if not x.is_cuda or not weight.is_cuda:\n        input_dtype = x.dtype\n        x_fp32 = x.to(torch.float32)\n        var = x_fp32.pow(2).mean(dim=-1, keepdim=True)\n        y = x_fp32 * torch.rsqrt(var + eps)\n        return weight * y.to(input_dtype)\n\n    M = x.shape[0]\n    y = torch.empty_like(x)\n\n    block_size = min(max(128, _next_power_of_2(H)), 65536)\n\n    _rms_norm_kernel[(M,)](\n        x,\n        weight,\n        y,\n        x.stride(0),\n        x.stride(1),\n        y.stride(0),\n        y.stride(1),\n        H,\n        eps,\n        BLOCK_SIZE=block_size,\n    )\n    return y\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0e215b6cee9037910069e2c0f2b8288196ab11fc54b457dd64",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "none",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 0.1,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 1514,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 646,
+    "output_tokens_details": {
+      "reasoning_tokens": 0
+    },
+    "total_tokens": 2160
+  },
+  "user": null
+}

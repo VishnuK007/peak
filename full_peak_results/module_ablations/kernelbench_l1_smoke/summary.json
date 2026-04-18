@@ -1,0 +1,17 @@
+{
+  "full_peak": {
+    "average_peak_memory_mib": 818.7916666666666,
+    "average_runtime_ms": 0.038533333333333336,
+    "average_speedup": 1.0728597627505396,
+    "call_accuracy": 1.0,
+    "evaluated_cases": 3,
+    "execution_accuracy": 1.0,
+    "fast_p": {
+      "0": 1.0,
+      "1": 1.0,
+      "2": 0.0
+    },
+    "skipped_cases": 0,
+    "total_cases": 3
+  }
+}

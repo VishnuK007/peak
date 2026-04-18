@@ -1,0 +1,28 @@
+{
+  "compiled": true,
+  "correctness": true,
+  "error_message": null,
+  "error_type": null,
+  "ok": true,
+  "peak_memory_bytes": 2156003328,
+  "raw": {
+    "bridge_returncode": 0,
+    "compiled": true,
+    "correctness": true,
+    "metadata": {
+      "baseline_backend": "aten_matmul"
+    },
+    "ok": true,
+    "peak_memory_bytes": 2156003328,
+    "ref_runtime_ms": 19.63417625427246,
+    "runtime_ms": 14.074368000030518,
+    "skip_reason": null,
+    "skipped": false,
+    "speedup": 1.3950307576318801
+  },
+  "ref_runtime_ms": 19.63417625427246,
+  "runtime_ms": 14.074368000030518,
+  "skip_reason": null,
+  "skipped": false,
+  "speedup": 1.3950307576318801
+}

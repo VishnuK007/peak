@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776491039,
+  "created_at": 1776490880,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_008b048cc2b391ad0069e31980396881968174d6f682c17846",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_008b048cc2b391ad0069e3198204308196b799e5ec90b4cc07",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport math\nimport numbers\nfrom typing import List, Optional, Sequence, Tuple\n\nimport torch\nimport torch.nn.functional as F\nimport triton\nimport triton.language as tl\n\n_DEFAULT_EPS = 1e-5\n_SUPPORTED_TRITON_DTYPES = (torch.float16, torch.bfloat16, torch.float32)\n_UNSET = object()\n\n\ndef _is_int_seq(x) -> bool:\n    if isinstance(x, torch.Size):\n        return True\n    if isinstance(x, (tuple, list)):\n        return all(isinstance(v, numbers.Integral) and not isinstance(v, bool) for v in x)\n    return False\n\n\ndef _is_norm_obj(x) -> bool:\n    return (isinstance(x, numbers.Integral) and not isinstance(x, bool)) or _is_int_seq(x)\n\n\ndef _to_norm_tuple(x) -> Tuple[int, ...]:\n    if isinstance(x, torch.Size):\n        return tuple(int(v) for v in x)\n    if isinstance(x, (tuple, list)):\n        return tuple(int(v) for v in x)\n    if isinstance(x, numbers.Integral) and not isinstance(x, bool):\n        return (int(x),)\n    raise TypeError(f\"invalid normalized_shape: {x!r}\")\n\n\ndef _shape_tuple(t: torch.Tensor) -> Tuple[int, ...]:\n    return tuple(int(v) for v in t.shape)\n\n\ndef _tail_matches(x: torch.Tensor, norm: Tuple[int, ...]) -> bool:\n    if len(norm) == 0:\n        return x.ndim == 0\n    if x.ndim < len(norm):\n        return False\n    return tuple(int(v) for v in x.shape[-len(norm):]) == norm\n\n\ndef _extract_eps(inputs) -> float:\n    for a in inputs:\n        if isinstance(a, numbers.Real) and not isinstance(a, bool) and not isinstance(a, numbers.Integral):\n            return float(a)\n    return float(_DEFAULT_EPS)\n\n\ndef _find_layout(inputs):\n    tensors: List[Tuple[int, torch.Tensor]] = [(i, a) for i, a in enumerate(inputs) if torch.is_tensor(a)]\n    if not tensors:\n        raise TypeError(\"expected at least one tensor input\")\n\n    explicit_norms: List[Tuple[int, Tuple[int, ...]]] = []\n    for i, a in enumerate(inputs):\n        if _is_norm_obj(a):\n            explicit_norms.append((i, _to_norm_tuple(a)))\n\n    candidates = []\n    for x_idx, x in tensors:\n        if x.ndim == 0:\n            continue\n\n        norm_candidates: List[Tuple[Tuple[int, ...], Tuple[str, Optional[int]]]] = []\n\n        for src_idx, norm in explicit_norms:\n            if _tail_matches(x, norm):\n                norm_candidates.append((norm, (\"explicit\", src_idx)))\n\n        for t_idx, t in tensors:\n            if t_idx == x_idx:\n                continue\n            tshape = _shape_tuple(t)\n            if len(tshape) > 0 and _tail_matches(x, tshape):\n                norm_candidates.append((tshape, (\"tensor\", t_idx)))\n\n        norm_candidates.append(((int(x.shape[-1]),), (\"default\", None)))\n\n        seen = set()\n        deduped = []\n        for norm, src in norm_candidates:\n            if norm not in seen:\n                seen.add(norm)\n                deduped.append((norm, src))\n\n        x_numel_score = int(math.log2(max(int(x.numel()), 1)))\n        for norm, src in deduped:\n            param_count = 0\n            for t_idx, t in tensors:\n                if t_idx != x_idx and _shape_tuple(t) == norm:\n                    param_count += 1\n            score = (\n                1 if src[0] == \"explicit\" else 0,\n                1 if param_count > 0 else 0,\n                1 if x.ndim > len(norm) else 0,\n                len(norm),\n                x_numel_score,\n                x.ndim,\n                param_count,\n                -x_idx,\n            )\n            candidates.append((score, x_idx, norm, src))\n\n    if candidates:\n        _, x_idx, normalized_shape, norm_src = max(candidates, key=lambda z: z[0])\n        x = inputs[x_idx]\n    else:\n        x_idx, x = max(\n            tensors,\n            key=lambda kv: (\n                int(kv[1].ndim),\n                int(math.log2(max(int(kv[1].numel()), 1))),\n                -kv[0],\n            ),\n        )\n        if explicit_norms:\n            normalized_shape = explicit_norms[0][1]\n            norm_src = (\"explicit\", explicit_norms[0][0])\n        else:\n            normalized_shape = (int(x.shape[-1]),) if x.ndim > 0 else ()\n            norm_src = (\"default\", None)\n\n    weight = _UNSET\n    bias = _UNSET\n    skip_idxs = {x_idx}\n    if norm_src[0] == \"explicit\" and norm_src[1] is not None:\n        skip_idxs.add(int(norm_src[1]))\n\n    for i, a in enumerate(inputs):\n        if i in skip_idxs:\n            continue\n        if _is_norm_obj(a):\n            continue\n        if isinstance(a, numbers.Real) and not isinstance(a, bool) and not isinstance(a, numbers.Integral):\n            continue\n\n        if a is None:\n            if weight is _UNSET:\n                weight = None\n            elif bias is _UNSET:\n                bias = None\n            continue\n\n        if torch.is_tensor(a) and _shape_tuple(a) == normalized_shape:\n            if weight is _UNSET:\n                weight = a\n            elif bias is _UNSET:\n                bias = a\n\n    if weight is _UNSET:\n        weight = None\n    if bias is _UNSET:\n        bias = None\n\n    eps = _extract_eps(inputs)\n    return x, tuple(normalized_shape), weight, bias, float(eps)\n\n\ndef _can_use_triton(\n    x: torch.Tensor,\n    normalized_shape: Tuple[int, ...],\n    weight,\n    bias,\n) -> bool:\n    if not x.is_cuda:\n        return False\n    if x.numel() == 0:\n        return False\n    if x.dtype not in _SUPPORTED_TRITON_DTYPES:\n        return False\n    if x.ndim == 0:\n        return False\n    if len(normalized_shape) != 1:\n        return False\n\n    n_cols = int(normalized_shape[0])\n    if n_cols <= 0:\n        return False\n    if int(x.shape[-1]) != n_cols:\n        return False\n\n    if weight is not None:\n        if not torch.is_tensor(weight):\n            return False\n        if not weight.is_cuda or weight.device != x.device:\n            return False\n        if weight.dtype != x.dtype:\n            return False\n        if _shape_tuple(weight) != normalized_shape:\n            return False\n\n    if bias is not None:\n        if not torch.is_tensor(bias):\n            return False\n        if not bias.is_cuda or bias.device != x.device:\n            return False\n        if bias.dtype != x.dtype:\n            return False\n        if _shape_tuple(bias) != normalized_shape:\n            return False\n\n    return True\n\n\ndef _select_config(n_cols: int):\n    if n_cols <= 64:\n        return 64, 2, 4\n    if n_cols <= 128:\n        return 128, 4, 4\n    if n_cols <= 256:\n        return 256, 4, 4\n    if n_cols <= 1024:\n        return 256, 4, 2\n    if n_cols <= 2048:\n        return 256, 8, 2\n    return 512, 8, 1\n\n\n@triton.jit\ndef _layer_norm_welford_fwd_kernel(\n    x_ptr,\n    w_ptr,\n    b_ptr,\n    y_ptr,\n    stride_x_row,\n    stride_y_row,\n    n_cols,\n    eps,\n    HAS_WEIGHT: tl.constexpr,\n    HAS_BIAS: tl.constexpr,\n    BLOCK_SIZE: tl.constexpr,\n):\n    row = tl.program_id(0)\n    cols = tl.arange(0, BLOCK_SIZE)\n\n    x_row_ptr = x_ptr + row * stride_x_row\n    y_row_ptr = y_ptr + row * stride_y_row\n\n    mean = tl.zeros((), dtype=tl.float32)\n    m2 = tl.zeros((), dtype=tl.float32)\n    count = tl.zeros((), dtype=tl.float32)\n\n    start = 0\n    while start < n_cols:\n        offs = start + cols\n        mask = offs < n_cols\n        x = tl.load(x_row_ptr + offs, mask=mask, other=0.0).to(tl.float32)\n\n        cnt_b = tl.sum(mask.to(tl.float32), axis=0)\n        sum_b = tl.sum(x, axis=0)\n        mean_b = sum_b / tl.maximum(cnt_b, 1.0)\n        centered = tl.where(mask, x - mean_b, 0.0)\n        m2_b = tl.sum(centered * centered, axis=0)\n\n        total = count + cnt_b\n        delta = mean_b - mean\n        mean = tl.where(total > 0, mean + delta * cnt_b / tl.maximum(total, 1.0), mean)\n        m2 = m2 + m2_b + delta * delta * count * cnt_b / tl.maximum(total, 1.0)\n        count = total\n        start += BLOCK_SIZE\n\n    var = m2 / tl.maximum(count, 1.0)\n    rstd = tl.rsqrt(var + eps)\n\n    start = 0\n    while start < n_cols:\n        offs = start + cols\n        mask = offs < n_cols\n\n        x = tl.load(x_row_ptr + offs, mask=mask, other=0.0).to(tl.float32)\n        y = (x - mean) * rstd\n\n        if HAS_WEIGHT:\n            w = tl.load(w_ptr + offs, mask=mask, other=1.0).to(tl.float32)\n            y = y * w\n        if HAS_BIAS:\n            b = tl.load(b_ptr + offs, mask=mask, other=0.0).to(tl.float32)\n            y = y + b\n\n        tl.store(y_row_ptr + offs, y, mask=mask)\n        start += BLOCK_SIZE\n\n\ndef _triton_layer_norm_1d(\n    x: torch.Tensor,\n    weight,\n    bias,\n    eps: float,\n):\n    orig_shape = tuple(x.shape)\n    n_cols = int(orig_shape[-1])\n\n    x_work = x if x.is_contiguous() else x.contiguous()\n    x_2d = x_work.reshape(-1, n_cols)\n    y_2d = torch.empty_like(x_2d)\n\n    if weight is not None and not weight.is_contiguous():\n        weight = weight.contiguous()\n    if bias is not None and not bias.is_contiguous():\n        bias = bias.contiguous()\n\n    has_weight = weight is not None\n    has_bias = bias is not None\n    w_ptr = weight if has_weight else x_2d\n    b_ptr = bias if has_bias else x_2d\n\n    block_size, num_warps, num_stages = _select_config(n_cols)\n    grid = (x_2d.shape[0],)\n\n    _layer_norm_welford_fwd_kernel[grid](\n        x_2d,\n        w_ptr,\n        b_ptr,\n        y_2d,\n        x_2d.stride(0),\n        y_2d.stride(0),\n        n_cols,\n        float(eps),\n        HAS_WEIGHT=has_weight,\n        HAS_BIAS=has_bias,\n        BLOCK_SIZE=block_size,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n\n    return y_2d.reshape(orig_shape)\n\n\ndef run(*inputs):\n    x, normalized_shape, weight, bias, eps = _find_layout(inputs)\n\n    if _can_use_triton(x, normalized_shape, weight, bias):\n        return _triton_layer_norm_1d(x, weight, bias, eps)\n\n    return F.layer_norm(\n        x,\n        normalized_shape=normalized_shape,\n        weight=weight,\n        bias=bias,\n        eps=float(eps),\n    )\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_008b048cc2b391ad0069e31a01fa2c81968bb9990b119cab05",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 2587,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 9263,
+    "output_tokens_details": {
+      "reasoning_tokens": 6608
+    },
+    "total_tokens": 11850
+  },
+  "user": null
+}

@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776479798,
+  "created_at": 1776479638,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_0f3297b1db031bbc0069e2ed964afc8194a0e61804617ac9f8",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_0f3297b1db031bbc0069e2ed96f2348194bed3697409456870",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport torch.nn as nn\nimport triton\nimport triton.language as tl\n\n\ndef _is_dense_batched_contiguous(x: torch.Tensor) -> bool:\n    if x.dim() != 3:\n        return False\n    s0, s1, s2 = x.stride()\n    d0, d1, d2 = x.shape\n    return s2 == 1 and s1 == d2 and s0 == d1 * d2\n\n\ndef _can_use_triton_bmm(a: torch.Tensor, b: torch.Tensor) -> bool:\n    if not (a.is_cuda and b.is_cuda):\n        return False\n    if a.device != b.device:\n        return False\n    if a.dim() != 3 or b.dim() != 3:\n        return False\n    if a.shape[0] != b.shape[0] or a.shape[2] != b.shape[1]:\n        return False\n    if a.numel() == 0 or b.numel() == 0:\n        return False\n    if a.dtype != b.dtype:\n        return False\n    if a.dtype not in (torch.float16, torch.bfloat16):\n        return False\n    if a.requires_grad or b.requires_grad:\n        return False\n    if any(s < 0 for s in a.stride()) or any(s < 0 for s in b.stride()):\n        return False\n    if not (_is_dense_batched_contiguous(a) and _is_dense_batched_contiguous(b)):\n        return False\n    return True\n\n\ndef _should_use_triton_bmm(a: torch.Tensor, b: torch.Tensor) -> bool:\n    if not _can_use_triton_bmm(a, b):\n        return False\n    _, m, k = a.shape\n    _, _, n = b.shape\n\n    # Bias Triton toward small/medium dense batched GEMMs where custom tiling\n    # can beat or match cuBLAS with lower launch/setup overhead on mobile Ampere.\n    if k > 256:\n        return False\n\n    work = m * n * k\n    if work <= 1_048_576:\n        return True\n    if work <= 2_097_152 and max(m, n) <= 128:\n        return True\n    if work <= 1_572_864 and min(m, n) <= 64:\n        return True\n    return False\n\n\ndef _select_kernel_config(m: int, n: int, k: int):\n    bk = 16 if k <= 32 else 32\n\n    if max(m, n) <= 32:\n        return 32, 32, bk, 8, 2, 2\n    if n <= 32:\n        return 64, 32, bk, 8, 4, 2\n    if m <= 32:\n        return 32, 64, bk, 8, 4, 2\n    if m <= 64 and n <= 64:\n        return 64, 64, bk, 8, 4, 2 if k <= 64 else 3\n    if n >= 128 and m >= 64:\n        return 64, 128, 32, 8, 8, 3\n    if m >= 128 and n >= 64:\n        return 128, 64, 32, 8, 8, 3\n    if n > m and n >= 96:\n        return 64, 128, 32, 8, 4, 3\n    if m > n and m >= 96:\n        return 128, 64, 32, 8, 4, 3\n    return 64, 64, 32, 8, 4, 3\n\n\n@triton.jit\ndef _bmm_contig_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    M,\n    N,\n    K,\n    FULL_M: tl.constexpr,\n    FULL_N: tl.constexpr,\n    EVEN_K: tl.constexpr,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    GROUP_M: tl.constexpr,\n):\n    pid = tl.program_id(axis=0)\n    bid = tl.program_id(axis=1)\n\n    num_pid_m = tl.cdiv(M, BLOCK_M)\n    num_pid_n = tl.cdiv(N, BLOCK_N)\n\n    num_pid_in_group = GROUP_M * num_pid_n\n    group_id = pid // num_pid_in_group\n    first_pid_m = group_id * GROUP_M\n    group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)\n\n    pid_in_group = pid % num_pid_in_group\n    pid_m = first_pid_m + (pid_in_group % group_size_m)\n    pid_n = pid_in_group // group_size_m\n\n    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n    offs_k = tl.arange(0, BLOCK_K)\n\n    offs_m = tl.max_contiguous(tl.multiple_of(offs_m, BLOCK_M), BLOCK_M)\n    offs_n = tl.max_contiguous(tl.multiple_of(offs_n, BLOCK_N), BLOCK_N)\n\n    a_batch_ptr = a_ptr + bid * M * K\n    b_batch_ptr = b_ptr + bid * K * N\n    c_batch_ptr = c_ptr + bid * M * N\n\n    a_ptrs = a_batch_ptr + offs_m[:, None] * K + offs_k[None, :]\n    b_ptrs = b_batch_ptr + offs_k[:, None] * N + offs_n[None, :]\n\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n\n    if EVEN_K:\n        if FULL_M:\n            if FULL_N:\n                for _ in range(0, K, BLOCK_K):\n                    a = tl.load(a_ptrs)\n                    b = tl.load(b_ptrs)\n                    acc += tl.dot(a, b)\n                    a_ptrs += BLOCK_K\n                    b_ptrs += BLOCK_K * N\n            else:\n                n_mask = offs_n < N\n                for _ in range(0, K, BLOCK_K):\n                    a = tl.load(a_ptrs)\n                    b = tl.load(b_ptrs, mask=n_mask[None, :], other=0.0)\n                    acc += tl.dot(a, b)\n                    a_ptrs += BLOCK_K\n                    b_ptrs += BLOCK_K * N\n        else:\n            m_mask = offs_m < M\n            if FULL_N:\n                for _ in range(0, K, BLOCK_K):\n                    a = tl.load(a_ptrs, mask=m_mask[:, None], other=0.0)\n                    b = tl.load(b_ptrs)\n                    acc += tl.dot(a, b)\n                    a_ptrs += BLOCK_K\n                    b_ptrs += BLOCK_K * N\n            else:\n                n_mask = offs_n < N\n                for _ in range(0, K, BLOCK_K):\n                    a = tl.load(a_ptrs, mask=m_mask[:, None], other=0.0)\n                    b = tl.load(b_ptrs, mask=n_mask[None, :], other=0.0)\n                    acc += tl.dot(a, b)\n                    a_ptrs += BLOCK_K\n                    b_ptrs += BLOCK_K * N\n    else:\n        if FULL_M:\n            if FULL_N:\n                for k_start in range(0, K, BLOCK_K):\n                    k_mask = k_start + offs_k < K\n                    a = tl.load(a_ptrs, mask=k_mask[None, :], other=0.0)\n                    b = tl.load(b_ptrs, mask=k_mask[:, None], other=0.0)\n                    acc += tl.dot(a, b)\n                    a_ptrs += BLOCK_K\n                    b_ptrs += BLOCK_K * N\n            else:\n                n_mask = offs_n < N\n                for k_start in range(0, K, BLOCK_K):\n                    k_mask = k_start + offs_k < K\n                    a = tl.load(a_ptrs, mask=k_mask[None, :], other=0.0)\n                    b = tl.load(\n                        b_ptrs,\n                        mask=k_mask[:, None] & n_mask[None, :],\n                        other=0.0,\n                    )\n                    acc += tl.dot(a, b)\n                    a_ptrs += BLOCK_K\n                    b_ptrs += BLOCK_K * N\n        else:\n            m_mask = offs_m < M\n            if FULL_N:\n                for k_start in range(0, K, BLOCK_K):\n                    k_mask = k_start + offs_k < K\n                    a = tl.load(\n                        a_ptrs,\n                        mask=m_mask[:, None] & k_mask[None, :],\n                        other=0.0,\n                    )\n                    b = tl.load(b_ptrs, mask=k_mask[:, None], other=0.0)\n                    acc += tl.dot(a, b)\n                    a_ptrs += BLOCK_K\n                    b_ptrs += BLOCK_K * N\n            else:\n                n_mask = offs_n < N\n                for k_start in range(0, K, BLOCK_K):\n                    k_mask = k_start + offs_k < K\n                    a = tl.load(\n                        a_ptrs,\n                        mask=m_mask[:, None] & k_mask[None, :],\n                        other=0.0,\n                    )\n                    b = tl.load(\n                        b_ptrs,\n                        mask=k_mask[:, None] & n_mask[None, :],\n                        other=0.0,\n                    )\n                    acc += tl.dot(a, b)\n                    a_ptrs += BLOCK_K\n                    b_ptrs += BLOCK_K * N\n\n    c_ptrs = c_batch_ptr + offs_m[:, None] * N + offs_n[None, :]\n    if FULL_M and FULL_N:\n        tl.store(c_ptrs, acc)\n    else:\n        tl.store(c_ptrs, acc, mask=(offs_m[:, None] < M) & (offs_n[None, :] < N))\n\n\ndef _triton_bmm(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n    batch, m, k = a.shape\n    _, _, n = b.shape\n\n    out = torch.empty((batch, m, n), device=a.device, dtype=a.dtype)\n    block_m, block_n, block_k, group_m, num_warps, num_stages = _select_kernel_config(m, n, k)\n    grid = (triton.cdiv(m, block_m) * triton.cdiv(n, block_n), batch)\n\n    _bmm_contig_kernel[grid](\n        a,\n        b,\n        out,\n        m,\n        n,\n        k,\n        FULL_M=(m % block_m == 0),\n        FULL_N=(n % block_n == 0),\n        EVEN_K=(k % block_k == 0),\n        BLOCK_M=block_m,\n        BLOCK_N=block_n,\n        BLOCK_K=block_k,\n        GROUP_M=group_m,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n    return out\n\n\ndef _bmm_dispatch(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n    if _should_use_triton_bmm(a, b):\n        return _triton_bmm(a, b)\n    return torch.bmm(a, b)\n\n\nclass ModelNew(nn.Module):\n    \"\"\"\n    Performs batched matrix multiplication (C = A * B) where A, B, and C have the same batch dimension.\n    \"\"\"\n\n    def __init__(self):\n        super().__init__()\n\n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        return _bmm_dispatch(A, B)\n\n\nbatch_size = 128\nm = 128 * 4\nk = 256 * 4\nn = 512 * 4\n\n\ndef get_inputs():\n    A = torch.rand(batch_size, m, k)\n    B = torch.rand(batch_size, k, n)\n    return [A, B]\n\n\ndef get_init_inputs():\n    return []\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0f3297b1db031bbc0069e2ee1c6fd08194afb8e3bfdb63033f",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 5928,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 11511,
+    "output_tokens_details": {
+      "reasoning_tokens": 8922
+    },
+    "total_tokens": 17439
+  },
+  "user": null
+}

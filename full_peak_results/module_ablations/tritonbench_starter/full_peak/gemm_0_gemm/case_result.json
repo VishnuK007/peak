@@ -1,0 +1,243 @@
+{
+  "case": {
+    "case_id": "gemm@0",
+    "display_name": "gemm",
+    "metadata": {
+      "input_id": 0,
+      "operator": "gemm"
+    },
+    "prompt_contract": "Return a Python module that defines `run(*inputs)`.\nThe benchmark will load one TritonBench input sample and call `run(*inputs)`.\nThe result must match the TritonBench baseline backend for the same operator.\nTarget NVIDIA GPUs with Triton.",
+    "reference_source": "import argparse\nimport contextlib\nimport csv\nimport itertools\nimport os\nfrom typing import Any, Callable, Generator, List, Optional, Tuple\n\nimport torch\nimport torch._inductor.config as inductor_config\nimport triton\nfrom tritonbench.operators.gemm.kernels import matmul as kernels\nfrom tritonbench.operators.gemm.partition_k import (\n    matmul_partition_k as matmul_partition_k_kernel,\n)\nfrom tritonbench.operators.gemm.stream_k import streamk_amd_matmul, streamk_cuda_matmul\nfrom tritonbench.operators.gemm.warp_spec_persistent_matmul import (\n    blackwell_matmul_descriptor_persistent,\n    blackwell_matmul_tma,\n    blackwell_matmul_tma_persistent,\n)\nfrom tritonbench.utils.triton_utils import has_tlx\n\nif has_tlx():\n    from triton.language.extra.tlx.tutorials.blackwell_gemm_2cta import (\n        matmul as _tlx_matmul_2cta,\n    )\n    from triton.language.extra.tlx.tutorials.blackwell_gemm_clc import (\n        matmul as _tlx_matmul_clc,\n    )\n    from triton.language.extra.tlx.tutorials.blackwell_gemm_pipelined import (\n        matmul as _tlx_matmul_pipelined,\n    )\n    from triton.language.extra.tlx.tutorials.blackwell_gemm_ws import (\n        matmul as _tlx_matmul_ws,\n    )\n\n    try:\n        from triton.language.extra.tlx.tutorials.hopper_gemm_ws import (\n            matmul as _hopper_tlx_matmul_ws,\n        )\n    except (ImportError, ModuleNotFoundError):\n        _hopper_tlx_matmul_ws = None\nelse:\n\n    def _tlx_matmul_2cta(*args, **kwargs):\n        raise RuntimeError(\"TLX not available in this Triton version\")\n\n    def _tlx_matmul_clc(*args, **kwargs):\n        raise RuntimeError(\"TLX not available in this Triton version\")\n\n    def _tlx_matmul_pipelined(*args, **kwargs):\n        raise RuntimeError(\"TLX not available in this Triton version\")\n\n    def _tlx_matmul_ws(*args, **kwargs):\n        raise RuntimeError(\"TLX not available in this Triton version\")\n\n\nfrom tritonbench.utils.path_utils import ensure_build_subdir_on_sys_path\nfrom tritonbench.utils.python_utils import try_import\n\nwith try_import(\"HAS_TILELANG\"):\n    from .tilelang import tilelang_matmul_func\n\nwith try_import(\"HAS_THUNDERKITTENS\"):\n    with ensure_build_subdir_on_sys_path():\n        import thunderkittens as tk\n\n    _ = tk.bf16_b200_gemm\n\nfrom tritonbench.data.llama import llama_shapes\nfrom tritonbench.utils.data_utils import get_production_shapes\nfrom tritonbench.utils.env_utils import (\n    get_logger,\n    IS_BLACKWELL,\n    is_cu130,\n    is_cuda,\n    is_fbcode,\n    IS_HOPPER,\n    supports_tma,\n)\nfrom tritonbench.utils.path_utils import REPO_PATH\nfrom tritonbench.utils.triton_op import (\n    BenchmarkOperator,\n    BenchmarkOperatorMetrics,\n    register_benchmark,\n    register_metric,\n    register_x_val,\n)\n\ntry:\n    from tritonbench.operators.gemm.persistent_matmul import (\n        matmul_persistent,\n        matmul_tma_persistent,\n        matmul_tma_persistent_cached,\n    )\n\n    HAS_PERSISTENT = True\nexcept ModuleNotFoundError:\n    HAS_PERSISTENT = False\n\nfrom tritonbench.operators.gemm.triton_matmul import (\n    matmul as triton_tutorial_matmul_kernel,\n)\n\nHAS_HAMMER = False\nif is_fbcode():\n    try:\n        import generative_recommenders.ops.triton.triton_addmm as hstu_triton_addmm\n\n        # without this set we can only pick a single config for AMD, Nvidia has 8\n        # with this set AMD will pick from 256 different configs (not the actual full\n        # tuning space, so some perf may be left on the table)\n        hstu_triton_addmm.ENABLE_FULL_TURNING_SPACE = True\n        from hammer.ops.triton.triton_matmul import (\n            triton_matmul as hstu_triton_matmul_kernel,\n        )\n\n        HAS_HAMMER = True\n    except ImportError:\n        pass\n\nwith try_import(\"HAS_CUTLASS_API\"):\n    import cutlass_api\n\n    from .cutlass_api_helpers import (\n        get_best_cutlass_api_kernel,\n        get_best_heuristic_kernel,\n    )\n\nBUILDIN_SHAPES = [\n    (8192, 8192, 1024, None),\n    (8192, 8192, 2048, None),\n    (8192, 8192, 4096, None),\n    (8192, 8192, 8192, None),\n    (8192, 8192, 16384, None),\n    (1000000, 512, 512, None),\n    (1000000, 768, 512, None),\n    (1000000, 768, 256, None),\n    (2000000, 512, 512, None),\n    (2000000, 768, 512, None),\n    (2000000, 768, 256, None),\n]\n\nSPLIT_K_SHAPES = [\n    (m, m, k, None)\n    for m in [16 * i for i in range(1, 5)]\n    for k in [4096 * i for i in range(1, 9)]\n]\n\nLARGE_M_SHAPES = [\n    (m, x, x, None)\n    for m in [4096 * i for i in range(1, 4)]\n    for x in [1024 * i for i in range(1, 3)]\n]\n\nLARGE_N_SHAPES = [\n    (x, n, x, None)\n    for n in [4096 * i for i in range(1, 4)]\n    for x in [1024 * i for i in range(1, 3)]\n]\n\n\nNON_SQUARE = [\n    shape\n    for sublist in itertools.zip_longest(LARGE_M_SHAPES, LARGE_N_SHAPES)\n    for shape in sublist\n    if shape is not None\n]\n\nPERSISTENT_TUTORIAL_SHAPES = [(8192, 8192, 1 << k, None) for k in range(9, 15)]\n\nlogger = get_logger(__name__)\n\n\n@contextlib.contextmanager\ndef set_env_variable(key, value):\n    \"\"\"Context manager to temporarily set an environment variable.\"\"\"\n    original = os.environ.get(key)\n    os.environ[key] = value\n    try:\n        yield\n    finally:\n        if original is not None:\n            os.environ[key] = original\n        else:\n            del os.environ[key]\n\n\ndef parse_shapes(shapes_str: str) -> List[Tuple[int, int, int, Optional[int]]]:\n    \"\"\"Parse shapes string in format 'MxNxK,MxNxK,...' or 'M_N_K,M_N_K,...'\"\"\"\n    shapes = []\n    # Split by comma to get individual shapes\n    for shape_str in shapes_str.split(\",\"):\n        shape_str = shape_str.strip()\n        if not shape_str:\n            continue\n        # Try different separators: 'x', 'X', '_'\n        if \"x\" in shape_str.lower():\n            parts = shape_str.lower().split(\"x\")\n        elif \"_\" in shape_str:\n            parts = shape_str.split(\"_\")\n        else:\n            continue\n        if len(parts) == 3:\n            m, n, k = int(parts[0]), int(parts[1]), int(parts[2])\n            shapes.append((m, n, k, None))\n    return shapes\n\n\ndef parse_args(args: List[str]) -> argparse.Namespace:\n    parser = argparse.ArgumentParser(description=\"TritonBench Gemm operator Benchmark\")\n    parser.add_argument(\"--m\", type=int)\n    parser.add_argument(\"--k\", type=int)\n    parser.add_argument(\"--n\", type=int)\n    parser.add_argument(\"--bias\", type=int)\n    parser.add_argument(\"--input\", type=str)\n    parser.add_argument(\n        \"--shapes\",\n        type=str,\n        default=None,\n        help=\"Comma or semicolon separated shapes in MxNxK format, e.g., '1024_2048_512,2048x4096x1024'\",\n    )\n    parser.add_argument(\"--splitk\", action=\"store_true\", default=False)\n    parser.add_argument(\"--non-square\", action=\"store_true\", default=False)\n    parser.add_argument(\n        \"--persistent-tutorial-shapes\", action=\"store_true\", default=False\n    )\n    parser.add_argument(\"--llama\", action=\"store_true\", default=False)\n    parser.add_argument(\"--buffer-ops\", action=\"store_true\", default=False)\n    parser.add_argument(\"--layout\", type=str, default=\"tn\")\n    parser.add_argument(\n        \"--template-filter-regex\",\n        type=str,\n        default=None,\n        help=\"Regex filter for PT2 Templates\",\n    )\n    parser.add_argument(\n        \"--verbose-autotune\",\n        action=\"store_true\",\n        help=\"Being verbose with autotuning results\",\n    )\n    args = parser.parse_args(args)\n    return args\n\n\ndef read_shapes_from_csv(csv_path: str) -> List[List[int]]:\n    input_file_path = os.path.join(\n        REPO_PATH, \"tritonbench\", \"operators\", \"gemm\", csv_path\n    )\n    shapes = []\n    with open(input_file_path, \"r\") as f:\n        reader = csv.DictReader(f)\n        for row in reader:\n            shape = [\n                int(row.get(f)) if row.get(f) else None for f in (\"M\", \"N\", \"K\", \"Bias\")\n            ]\n            shapes.append(shape)\n    return shapes\n\n\nclass Operator(BenchmarkOperator):\n    DEFAULT_METRICS = [\"latency\", \"speedup\", \"tflops\"]\n    DEFAULT_PRECISION = \"fp16\"\n\n    def __init__(\n        self, tb_args: argparse.Namespace, extra_args: Optional[List[str]] = None\n    ):\n        super().__init__(tb_args, extra_args)\n        gemm_args = parse_args(self.extra_args)\n        self.layout = gemm_args.layout\n        self.inductor_autotune_num_choices_displayed = (\n            None\n            if gemm_args.verbose_autotune\n            else inductor_config.autotune_num_choices_displayed\n        )\n        if gemm_args.input:\n            self.shapes = read_shapes_from_csv(gemm_args.input)\n        elif gemm_args.shapes:\n            self.shapes = parse_shapes(gemm_args.shapes)\n        elif gemm_args.splitk:\n            self.shapes = SPLIT_K_SHAPES\n        elif gemm_args.non_square:\n            self.shapes = NON_SQUARE\n        elif gemm_args.persistent_tutorial_shapes:\n            self.shapes = PERSISTENT_TUTORIAL_SHAPES\n        elif gemm_args.llama:\n            self.shapes = llama_shapes()\n        elif gemm_args.m and gemm_args.k and gemm_args.n:\n            self.shapes = [(gemm_args.m, gemm_args.n, gemm_args.k, gemm_args.bias)]\n        else:\n            self.shapes = BUILDIN_SHAPES\n\n        if is_fbcode() and tb_args.production_shapes:\n            additional_shapes = get_production_shapes(\n                self.name, f\"{tb_args.precision}_gemm\", self.tb_args.shuffle_shapes\n            )\n            if len(additional_shapes):  # only append if not empty\n                self.shapes.append(\n                    get_production_shapes(\n                        self.name,\n                        f\"{tb_args.precision}_gemm\",\n                        self.tb_args.shuffle_shapes,\n                    )\n                )\n\n        self.use_buffer_ops = gemm_args.buffer_ops\n        self.template_filter_regex = gemm_args.template_filter_regex\n\n        if self.use_buffer_ops and torch.version.hip is None:\n            raise ValueError(\"Buffer ops are only supported on AMD GPUs.\")\n\n        # Set dtype-aware default tolerances for accuracy checking\n        # fp16/bf16 have larger machine epsilon and accumulate more error in GEMMs\n        if self.tb_args.rtol is None:\n            self.tb_args.rtol = (\n                1e-1 if self.dtype in [torch.float16, torch.bfloat16] else 1e-3\n            )\n        if self.tb_args.atol is None:\n            self.tb_args.atol = (\n                1e-2 if self.dtype in [torch.float16, torch.bfloat16] else 1e-5\n            )\n\n    @register_benchmark()\n    def triton_tutorial_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return lambda: triton_tutorial_matmul_kernel(a, b) + bias\n        else:\n            return lambda: triton_tutorial_matmul_kernel(a, b)\n\n    @register_benchmark()\n    def matmul_partition_k(self, a, b, bias) -> Callable:\n        bt = b.contiguous()\n        if bias is not None:\n            return lambda: matmul_partition_k_kernel(a, bt) + bias\n        else:\n            return lambda: matmul_partition_k_kernel(a, bt)\n\n    @register_benchmark(enabled=HAS_PERSISTENT, fwd_only=True)\n    def triton_persistent_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return lambda: matmul_persistent(a, b) + bias\n        else:\n            return lambda: matmul_persistent(a, b)\n\n    @register_benchmark(\n        enabled=not is_fbcode() and HAS_PERSISTENT and supports_tma(), fwd_only=True\n    )\n    def triton_tma_persistent_matmul(self, a, b, bias) -> Callable:\n        b = b.T.contiguous()\n        if bias is not None:\n            return lambda: matmul_tma_persistent(a, b) + bias\n        else:\n            return lambda: matmul_tma_persistent(a, b)\n\n    # TODO fix cached TMA backend\n    @register_benchmark(enabled=False, fwd_only=True)\n    def triton_tma_persistent_cached_matmul(self, a, b, bias) -> Callable:\n        b = b.T.contiguous()\n        if bias is not None:\n            return lambda: matmul_tma_persistent_cached(a, b) + bias\n        else:\n            return lambda: matmul_tma_persistent_cached(a, b)\n\n    @register_benchmark(enabled=is_cuda())\n    def triton_ops_matmul(self, a, b, bias) -> Callable:\n        # kwargs are not allowed in torch autograd functions, so passing\n        # in as parameter is messy. Instead, we set env var and extract\n        # it in the triton kernel call\n\n        def func():\n            with set_env_variable(\n                \"AMDGCN_USE_BUFFER_OPS\", \"1\" if self.use_buffer_ops else \"0\"\n            ):\n                if bias is not None:\n                    return kernels.matmul(a, b) + bias\n                else:\n                    return kernels.matmul(a, b)\n\n        return func\n\n    @register_benchmark(baseline=True)\n    def aten_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return lambda: torch.matmul(a, b) + bias\n        else:\n            return lambda: torch.matmul(a, b)\n\n    @register_benchmark()\n    def aten_tunableop_matmul(self, a, b, bias) -> Callable:\n        is_enabled = torch.cuda.tunable.is_enabled()\n\n        def op():\n            torch.cuda.tunable.enable(True)\n            output = (\n                torch.matmul(a, b) + bias if bias is not None else torch.matmul(a, b)\n            )\n            torch.cuda.tunable.enable(is_enabled)\n            return output\n\n        torch.cuda.tunable.enable(True)\n\n        # trigger tuning\n        op()\n\n        return op\n\n    @register_benchmark(enabled=HAS_HAMMER, fwd_only=True)\n    def hstu_triton_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return lambda: hstu_triton_matmul_kernel(a, b) + bias\n        else:\n            return lambda: hstu_triton_matmul_kernel(a, b)\n\n    @register_benchmark()\n    def pt2_triton_matmul(self, a, b, bias) -> Callable:\n        torch._dynamo.reset()\n        inductor_config_patch = {\n            \"max_autotune\": True,\n            \"max_autotune_gemm_backends\": \"TRITON\",\n            \"autotune_fallback_to_aten\": False,\n            \"autotune_num_choices_displayed\": self.inductor_autotune_num_choices_displayed,\n        }\n        if self.template_filter_regex is not None:\n            inductor_config_patch[\"test_configs.autotune_choice_name_regex\"] = (\n                self.template_filter_regex\n            )\n        with inductor_config.patch(inductor_config_patch):\n            if bias is not None:\n                f = lambda a, b: a.matmul(b) + bias\n            else:\n                f = lambda a, b: a.matmul(b)\n            compiled = torch.compile(f, dynamic=False)\n            compiled(a, b)\n\n        return lambda: compiled(a, b)\n\n    @register_benchmark(enabled=IS_BLACKWELL and has_tlx())\n    def torch_tlx_mm(self, a, b, bias) -> Callable:\n        torch._dynamo.reset()\n        inductor_config_patch = {\n            \"max_autotune\": True,\n            \"max_autotune_gemm_backends\": \"TRITON\",\n            \"autotune_fallback_to_aten\": False,\n            \"autotune_num_choices_displayed\": self.inductor_autotune_num_choices_displayed,\n            \"force_disable_caches\": True,\n        }\n        from torch._inductor.fb.tlx_templates import tlx_config\n\n        with (\n            tlx_config.patch(tlx_mode=\"force\"),\n            inductor_config.patch(inductor_config_patch),\n        ):\n            if bias is not None:\n                f = lambda a, b: a.contiguous().matmul(b.contiguous()) + bias\n            else:\n                f = lambda a, b: a.contiguous().matmul(b.contiguous())\n            compiled = torch.compile(f, dynamic=False)\n            compiled(a, b)\n\n        return lambda: compiled(a, b)\n\n    @register_benchmark(enabled=False)\n    def pt2_matmul_maxautotune(self, a, b, bias) -> Callable:\n        torch._dynamo.reset()\n        with inductor_config.patch(\n            max_autotune=True,\n            max_autotune_gemm_backends=\"ATEN,TRITON\",\n            autotune_num_choices_displayed=self.inductor_autotune_num_choices_displayed,\n        ):\n            if bias is not None:\n                f = lambda a, b: a.matmul(b) + bias\n            else:\n                f = lambda a, b: a.matmul(b)\n            compiled = torch.compile(f, dynamic=False)\n            compiled(a, b)\n\n        return lambda: compiled(a, b)\n\n    @register_benchmark(enabled=supports_tma())\n    def pt2_matmul_maxautotune_tma_only(self, a, b, bias) -> Callable:\n        from torch._inductor.template_heuristics.triton import (\n            CUDAMMTemplateConfigHeuristic,\n        )\n\n        torch._dynamo.reset()\n\n        mm_heuristic = CUDAMMTemplateConfigHeuristic()\n\n        original_mm_configs = mm_heuristic.mm_configs\n        mm_heuristic.mm_configs = []\n\n        try:\n            with inductor_config.patch(\n                max_autotune=True,\n                max_autotune_gemm_backends=\"TRITON\",\n                autotune_num_choices_displayed=self.inductor_autotune_num_choices_displayed,\n            ):\n                if bias is not None:\n                    f = lambda a, b: a.matmul(b) + bias\n                else:\n                    f = lambda a, b: a.matmul(b)\n                compiled = torch.compile(f, dynamic=False)\n                compiled(a, b)\n        finally:\n            mm_heuristic.mm_configs = original_mm_configs\n\n        return lambda: compiled(a, b)\n\n    @register_benchmark(enabled=is_fbcode())\n    def pt2_matmul_maxautotune_diode(self, a, b, bias) -> Callable:\n        torch._dynamo.reset()\n        logger.info(\"[DIODE][TritonBench] Run PT2 gemm Max-Autotune Diode benchmark\")\n        with inductor_config.patch(\n            max_autotune=True,\n            max_autotune_gemm_backends=\"ATEN,TRITON\",\n            autotune_num_choices_displayed=self.inductor_autotune_num_choices_displayed,\n        ):\n            if bias is not None:\n                f = lambda a, b: a.matmul(b) + bias\n            else:\n                f = lambda a, b: a.matmul(b)\n            compiled = torch.compile(f, dynamic=False)\n            compiled(a, b)\n        return lambda: compiled(a, b)\n\n    @register_benchmark(enabled=not is_cuda())\n    def streamk_matmul(self, a, b, bias) -> Callable:\n        return lambda: (\n            streamk_amd_matmul(a, b, bias) if bias else streamk_amd_matmul(a, b)\n        )\n\n    @register_benchmark(enabled=is_cuda(), fwd_only=True)\n    def streamk_matmul(self, a, b, bias) -> Callable:\n        print(f\"Testing shape: {a.shape} x {b.shape}...\")\n        streamk = torch.matmul(a, b)\n        b = b.T.contiguous()\n        baseline = streamk_cuda_matmul(a, b)\n        if not torch.allclose(streamk, baseline):\n            print(\n                f\"StreamK matmul on {a.shape} x {b.shape} result does not match baseline matmul result. Max abs(streamk/baseline - 1):  {torch.max(torch.abs(streamk / baseline - 1))}\"\n            )\n        return lambda: (\n            streamk_cuda_matmul(a, b) + bias if bias else streamk_cuda_matmul(a, b)\n        )\n\n    # TODO: pt2 cutlass backend is broken\n    @register_benchmark(enabled=False)\n    def pt2_cutlass_matmul(self, a, b, bias) -> Callable:\n        torch._dynamo.reset()\n        with inductor_config.patch(\n            max_autotune=True,\n            max_autotune_gemm_backends=\"CUTLASS\",\n            autotune_fallback_to_aten=False,\n        ):\n            if bias is not None:\n                f = lambda a, b: a.matmul(b) + bias\n            else:\n                f = lambda a, b: a.matmul(b)\n            # cutlass needs to know the static shape, so set dynamic to False\n            compiled = torch.compile(f, dynamic=False)\n            compiled(a, b)\n        return lambda: compiled(a, b)\n\n    @register_benchmark(enabled=False)\n    def matmul_decompose_k(self, a, b, bias) -> Callable:\n        def decompose_func(a_in, b_in):\n            M, K = a_in.shape\n            K, N = b_in.shape\n\n            # TODO: Ideally we want to autotune over this parameter\n            kPartitions = 256\n            assert K % kPartitions == 0, \"K must be divisible by Kmini\"\n            B = K // kPartitions\n\n            a_reshaped = a.reshape(M, B, kPartitions).transpose(\n                0, 1\n            )  # Shape: (B, M, kPartitions)\n            b_reshaped = b.reshape(B, kPartitions, N)  # Shape: (B, kPartitions, N)\n            result = torch.bmm(a_reshaped, b_reshaped).to(\n                torch.float32\n            )  # Shape: (B, M, N)\n            return result.sum(dim=0)  # Sum over B dimension, Shape: (M, N)\n\n        compiled_decompose_k = torch.compile(decompose_func)\n        compiled_decompose_k(a, b)\n        if bias is not None:\n            return lambda: compiled_decompose_k(a, b) + bias\n        else:\n            return lambda: compiled_decompose_k(a, b)\n\n    @register_benchmark(\n        enabled=has_tlx() and (IS_HOPPER or IS_BLACKWELL), fwd_only=True\n    )\n    def tlx_matmul_ws(self, a, b, bias) -> Callable:\n        target_dtype = a.dtype\n\n        # TLX kernel requires inputs that are either row-major contiguous or\n        # column-major (stride-1 on the first dim). Non-contiguous inputs\n        # (e.g. sliced from a larger tensor with stride gaps) must be made\n        # contiguous to satisfy TMA's 16-byte stride alignment.\n        def _ensure_valid_layout(t):\n            if t.is_contiguous():\n                return t  # row-major, fine\n            # Check if it's column-major: .T should be contiguous\n            if t.T.is_contiguous():\n                return t  # column-major, kernel handles via .T\n            # Neither row-major nor column-major \u2014 make contiguous\n            return t.contiguous()\n\n        a = _ensure_valid_layout(a)\n        b = _ensure_valid_layout(b)\n\n        # Reject unaligned strides: TMA TensorDescriptor requires 16-byte alignment.\n        # The loop checks non-unit input strides, which depend on layout:\n        #   row-major a \u2192 checks K,  column-major a \u2192 checks M\n        #   row-major b \u2192 checks N,  column-major b \u2192 checks K\n        elem_bytes = a.element_size()\n        for name, t in [(\"a\", a), (\"b\", b)]:\n            for s in t.stride():\n                if s > 1 and (s * elem_bytes) % 16 != 0:\n                    import warnings\n\n                    warnings.warn(\n                        f\"tlx_matmul_ws: skipping input with non-16-byte-aligned \"\n                        f\"stride ({name}.stride()={t.stride()}, \"\n                        f\"stride {s} * {elem_bytes} = {s * elem_bytes} \"\n                        f\"is not divisible by 16)\"\n                    )\n                    return None\n\n        # Choose the appropriate implementation based on architecture\n        if IS_HOPPER:\n            matmul_func = _hopper_tlx_matmul_ws\n        else:  # IS_BLACKWELL\n            matmul_func = _tlx_matmul_ws\n\n        if bias is not None:\n            return lambda: matmul_func(a, b).to(target_dtype) + bias\n        else:\n            return lambda: matmul_func(a, b).to(target_dtype)\n\n    @register_benchmark(enabled=has_tlx() and IS_BLACKWELL)\n    def tlx_matmul_clc(self, a, b, bias) -> Callable:\n        # TLX matmul requires contiguous inputs with 16-byte aligned strides\n        a_contig = a.contiguous()\n        b_contig = b.contiguous()\n        target_dtype = a.dtype\n        if bias is not None:\n            return lambda: _tlx_matmul_clc(a_contig, b_contig).to(target_dtype) + bias\n        else:\n            return lambda: _tlx_matmul_clc(a_contig, b_contig).to(target_dtype)\n\n    @register_benchmark(enabled=has_tlx() and IS_BLACKWELL)\n    def tlx_matmul_pipelined(self, a, b, bias) -> Callable:\n        # TLX matmul requires contiguous inputs with 16-byte aligned strides\n        a_contig = a.contiguous()\n        b_contig = b.contiguous()\n        target_dtype = a.dtype\n        if bias is not None:\n            return (\n                lambda: _tlx_matmul_pipelined(a_contig, b_contig).to(target_dtype)\n                + bias\n            )\n        else:\n            return lambda: _tlx_matmul_pipelined(a_contig, b_contig).to(target_dtype)\n\n    @register_benchmark(enabled=has_tlx() and IS_BLACKWELL)\n    def tlx_matmul_2cta(self, a, b, bias) -> Callable:\n        # TLX matmul requires contiguous inputs with 16-byte aligned strides\n        a_contig = a.contiguous()\n        b_contig = b.contiguous()\n        target_dtype = a.dtype\n        if bias is not None:\n            return lambda: _tlx_matmul_2cta(a_contig, b_contig).to(target_dtype) + bias\n        else:\n            return lambda: _tlx_matmul_2cta(a_contig, b_contig).to(target_dtype)\n\n    @register_benchmark(enabled=IS_BLACKWELL)\n    def triton_blackwell_warpspec_persistent_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return (\n                lambda: blackwell_matmul_tma_persistent(a, b, warp_specialize=True)\n                + bias\n            )\n        else:\n            return lambda: blackwell_matmul_tma_persistent(a, b, warp_specialize=True)\n\n    @register_benchmark(enabled=IS_BLACKWELL)\n    def triton_blackwell_persistent_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return (\n                lambda: blackwell_matmul_tma_persistent(a, b, warp_specialize=False)\n                + bias\n            )\n        else:\n            return lambda: blackwell_matmul_tma_persistent(a, b, warp_specialize=False)\n\n    @register_benchmark(enabled=IS_BLACKWELL)\n    def triton_blackwell_warpspec_tma_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return lambda: blackwell_matmul_tma(a, b, warp_specialize=True) + bias\n        else:\n            return lambda: blackwell_matmul_tma(a, b, warp_specialize=True)\n\n    @register_benchmark(enabled=IS_BLACKWELL)\n    def triton_blackwell_tma_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return lambda: blackwell_matmul_tma(a, b, warp_specialize=False) + bias\n        else:\n            return lambda: blackwell_matmul_tma(a, b, warp_specialize=False)\n\n    @register_benchmark(enabled=IS_BLACKWELL)\n    def triton_blackwell_warpspec_descriptor_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return (\n                lambda: blackwell_matmul_descriptor_persistent(\n                    a, b, warp_specialize=True\n                )\n                + bias\n            )\n        else:\n            return lambda: blackwell_matmul_descriptor_persistent(\n                a, b, warp_specialize=True\n            )\n\n    @register_benchmark(enabled=IS_BLACKWELL)\n    def triton_blackwell_descriptor_matmul(self, a, b, bias) -> Callable:\n        if bias is not None:\n            return (\n                lambda: blackwell_matmul_descriptor_persistent(\n                    a, b, warp_specialize=False\n                )\n                + bias\n            )\n        else:\n            return lambda: blackwell_matmul_descriptor_persistent(\n                a, b, warp_specialize=False\n            )\n\n    @register_benchmark(enabled=IS_BLACKWELL and HAS_THUNDERKITTENS, fwd_only=True)\n    def tk_bf16_b200_gemm(self, a, b, bias) -> Callable:\n        assert bias is None, \"ThunderKittens bf16_b200_gemm does not support bias\"\n        if a.dtype != torch.bfloat16 or b.dtype != torch.bfloat16:\n            return None\n\n        a_contig = a.contiguous()\n        b_contig = b.contiguous()\n\n        return lambda: tk.bf16_b200_gemm(a_contig, b_contig)\n\n    @register_benchmark(enabled=IS_BLACKWELL and HAS_TILELANG and is_cu130())\n    def tilelang_blackwell_matmul(self, a, b, bias) -> Callable:\n        assert bias is None, \"Tilelang does not support bias\"\n        assert a.dtype == torch.bfloat16, \"Tilelang only supports bf16\"\n        return tilelang_matmul_func(a, b)\n\n    @register_benchmark(enabled=IS_BLACKWELL and HAS_CUTLASS_API)\n    def cutlass_api_matmul(self, a, b, bias) -> Callable:\n        assert bias is None, \"Cutlass API gemm does not currently support bias\"\n        M, _ = a.shape\n        _, N = b.shape\n\n        c = torch.empty((M, N), device=a.device, dtype=a.dtype)\n        args = cutlass_api.arguments.GemmArguments(\n            a, b, c, accumulator_type=torch.float32\n        )\n        kernel = cutlass_api.get_kernels(args, cc=100)[71]\n        compiled_artifact = kernel.compile(args)\n\n        def out():\n            kernel.run(args, compiled_artifact, assume_supported_args=True)\n            return c\n\n        return out\n\n    @register_benchmark(enabled=False)\n    def cutlass_api_matmul_exhaustive_autotune(self, a, b, bias) -> Callable:\n        assert bias is None, \"Cutlass API gemm does not currently support bias\"\n        M, _ = a.shape\n        _, N = b.shape\n\n        c = torch.empty((M, N), device=a.device, dtype=a.dtype)\n        args = cutlass_api.arguments.GemmArguments(\n            a, b, c, accumulator_type=torch.float32\n        )\n        kernel, compiled_artifact = get_best_cutlass_api_kernel(args)\n\n        def out():\n            kernel.run(args, compiled_artifact, assume_supported_args=True)\n            return c\n\n        return out\n\n    @register_benchmark(enabled=False)\n    def cutlass_api_matmul_heuristic(self, a, b, bias) -> Callable:\n        \"\"\"Use nvMatmulHeuristic to narrow down kernel choices before autotuning.\"\"\"\n        assert bias is None, \"Cutlass API gemm does not currently support bias\"\n        M, K = a.shape\n        _, N = b.shape\n\n        c = torch.empty((M, N), device=a.device, dtype=a.dtype)\n        args = cutlass_api.arguments.GemmArguments(\n            a, b, c, accumulator_type=torch.float32\n        )\n        kernel, compiled_artifact = get_best_heuristic_kernel(\n            args,\n            m=M,\n            n=N,\n            k=K,\n            dtype_a=a.dtype,\n            dtype_b=b.dtype,\n            layout_a=\"row\" if a.stride(1) == 1 else \"col\",\n            layout_b=\"row\" if b.stride(1) == 1 else \"col\",\n            heuristic_count=5,\n        )\n\n        def out():\n            kernel.run(\n                args,\n                compiled_artifact,\n                stream=torch.cuda.current_stream(),\n                assume_supported_args=True,\n            )\n            return c\n\n        return out\n\n    @register_benchmark(enabled=False)\n    def pt2_nvgemm_matmul(self, a, b, bias) -> Callable:\n        assert bias is None, \"Cutlass API gemm does not currently support bias\"\n        torch._dynamo.reset()\n        with inductor_config.patch(\n            max_autotune=True,\n            max_autotune_gemm_backends=\"NVGEMM\",\n            autotune_fallback_to_aten=False,\n            autotune_num_choices_displayed=self.inductor_autotune_num_choices_displayed,\n        ):\n            f = lambda a, b: a.matmul(b)\n            compiled = torch.compile(f, dynamic=False)\n            compiled(a, b)\n\n        return lambda: compiled(a, b)\n\n    @register_x_val(label=\"(M, N, K)\")\n    def get_x_val(self, example_inputs) -> Tuple[int, int, int]:\n        # x-value: computation intensity\n        a, w, bias = example_inputs\n        m, k = a.size()\n        k, n = w.size()\n        return (m, n, k)\n\n    @register_metric()\n    def gbps(\n        self, fn_name: str, example_inputs: Any, metrics: BenchmarkOperatorMetrics\n    ) -> float:\n        a, w, bias = example_inputs\n        numel = a.numel() + w.numel() + (torch.mm(a, w).numel())\n        numel = numel * a.element_size() / 1e9\n        return numel / metrics.latency * 1e3\n\n    @register_metric()\n    def flops(\n        self, fn_name: str, example_inputs: Any, metrics: BenchmarkOperatorMetrics\n    ) -> float:\n        a, w, bias = example_inputs\n        m, k = a.size()\n        k, n = w.size()\n        if bias is not None:\n            flops = m * k * 2 * n + 2 * m * n\n        else:\n            flops = m * k * 2 * n\n        return flops\n\n    @staticmethod\n    def _scaled_randn(*args, scale: float, **kwargs) -> torch.Tensor:\n        \"\"\"\n        This provides more numerically stable inputs for GEMMs. The +1\n        eliminates very small values that could result in denormals, and the\n        scale (which should be set to K in an M*N*K GEMM) reduces the size of\n        the absolute error.\n\n        In particular, for a given element in the output tensor, the cumulative\n        error is eps * 2 * K, where eps is the smallest precision representable\n        in the dtype. By scaling the element by K, we avoid the error growing\n        with the size of the tensor.\n        \"\"\"\n        return (torch.randn(*args, **kwargs) + 1) / scale\n\n    def get_input_iter(self) -> Generator:\n        requires_grad = self.requires_grad\n        for shape_id, shape in enumerate(self.shapes):\n            if len(shape) == 4:\n                m, n, k, bias = shape\n            elif len(shape) == 3:\n                m, n, k = shape\n                bias = None\n            else:\n                raise ValueError(f\"Invalid shape {shape}\")\n            a = self._scaled_randn(\n                (m, k), scale=k, device=self.device, dtype=self.dtype\n            ).requires_grad_(requires_grad)\n            w = self._scaled_randn(\n                (k, n), scale=k, device=self.device, dtype=self.dtype\n            ).requires_grad_(requires_grad)\n            # Convert inputs to column-major if layout is \"n\" (non-transposed)\n            if self.layout[0] == \"n\":\n                a = a.T.contiguous().T.requires_grad_(requires_grad)\n            if self.layout[1] == \"n\":\n                w = w.T.contiguous().T.requires_grad_(requires_grad)\n            if not bias == None:\n                bias = torch.randn(\n                    (bias), device=self.device, dtype=self.dtype\n                ).requires_grad_(requires_grad)\n\n            yield a, w, bias\n\n    def _get_accuracy(self, fn: Callable, baseline_fn: Callable) -> bool:\n        output = fn()\n        baseline_output = baseline_fn()\n        # Float atomics introduce non-determinism for some GEMMs (e.g., Stream-K)\n        # So we use a slightly larger tolerance here.\n        atol = self.tb_args.atol if self.tb_args.atol is not None else 1e-5\n        rtol = self.tb_args.rtol if self.tb_args.rtol is not None else 0.5\n        return torch.allclose(output, baseline_output, atol=atol, rtol=rtol)\n",
+    "source_path": "/home/albyswims12/School/CSE_583/peak/external/tritonbench/tritonbench/operators/gemm/operator.py",
+    "suite_kind": "tritonbench",
+    "suite_name": "tritonbench_starter"
+  },
+  "output_dir": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm",
+  "selected_iteration": 3,
+  "selected_trajectory": 0,
+  "trajectories": [
+    {
+      "records": [
+        {
+          "action": "generate",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_000_generate.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 2156003328,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "baseline_backend": "aten_matmul"
+              },
+              "ok": true,
+              "peak_memory_bytes": 2156003328,
+              "ref_runtime_ms": 17.775615692138672,
+              "runtime_ms": 10.219520092010498,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 1.7393787117298631
+            },
+            "ref_runtime_ms": 17.775615692138672,
+            "runtime_ms": 10.219520092010498,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 1.7393787117298631
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_000_generate_eval.json",
+          "iteration": 0,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_000_generate_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_000_generate_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_001_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 2156003328,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "baseline_backend": "aten_matmul"
+              },
+              "ok": true,
+              "peak_memory_bytes": 2156003328,
+              "ref_runtime_ms": 17.91590404510498,
+              "runtime_ms": 10.238976001739502,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 1.7497749816057038
+            },
+            "ref_runtime_ms": 17.91590404510498,
+            "runtime_ms": 10.238976001739502,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 1.7497749816057038
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_001_optimize_eval.json",
+          "iteration": 1,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_001_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_001_optimize_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_002_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 2156003328,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "baseline_backend": "aten_matmul"
+              },
+              "ok": true,
+              "peak_memory_bytes": 2156003328,
+              "ref_runtime_ms": 17.968128204345703,
+              "runtime_ms": 10.284031867980957,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 1.747187137788727
+            },
+            "ref_runtime_ms": 17.968128204345703,
+            "runtime_ms": 10.284031867980957,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 1.747187137788727
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_002_optimize_eval.json",
+          "iteration": 2,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_002_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_002_optimize_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_003_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 2156003328,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "baseline_backend": "aten_matmul"
+              },
+              "ok": true,
+              "peak_memory_bytes": 2156003328,
+              "ref_runtime_ms": 17.876991271972656,
+              "runtime_ms": 10.122656345367432,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 1.766037555957725
+            },
+            "ref_runtime_ms": 17.876991271972656,
+            "runtime_ms": 10.122656345367432,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 1.766037555957725
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_003_optimize_eval.json",
+          "iteration": 3,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_003_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_003_optimize_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_004_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 2156003328,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "baseline_backend": "aten_matmul"
+              },
+              "ok": true,
+              "peak_memory_bytes": 2156003328,
+              "ref_runtime_ms": 17.965567588806152,
+              "runtime_ms": 10.19545602798462,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 1.7621151559571275
+            },
+            "ref_runtime_ms": 17.965567588806152,
+            "runtime_ms": 10.19545602798462,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 1.7621151559571275
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_004_optimize_eval.json",
+          "iteration": 4,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_004_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_004_optimize_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_005_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 2156003328,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "baseline_backend": "aten_matmul"
+              },
+              "ok": true,
+              "peak_memory_bytes": 2156003328,
+              "ref_runtime_ms": 19.63417625427246,
+              "runtime_ms": 14.074368000030518,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 1.3950307576318801
+            },
+            "ref_runtime_ms": 19.63417625427246,
+            "runtime_ms": 14.074368000030518,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 1.3950307576318801
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_005_optimize_eval.json",
+          "iteration": 5,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_005_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/tritonbench_starter/full_peak/gemm_0_gemm/trajectory_00/iter_005_optimize_response.json"
+        }
+      ],
+      "selected_iteration": 3,
+      "trajectory_index": 0
+    }
+  ],
+  "variant_name": "full_peak"
+}

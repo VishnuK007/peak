@@ -1,0 +1,11 @@
+{
+  "generated_at_utc": "20260417_231958",
+  "study": "openai_model_sweep",
+  "suites": [
+    "kernelbench_l1_smoke",
+    "tritonbench_starter"
+  ],
+  "variants": [
+    "gpt_5_4_direct"
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "compiled": false,
+  "correctness": false,
+  "error_message": "Expected bias to be of same shape as normalized_shape, but got bias of shape [262144, 1024] and normalized_shape = [1024]",
+  "error_type": "RuntimeError",
+  "ok": false,
+  "peak_memory_bytes": null,
+  "raw": {
+    "bridge_returncode": 0,
+    "compiled": false,
+    "correctness": false,
+    "error_message": "Expected bias to be of same shape as normalized_shape, but got bias of shape [262144, 1024] and normalized_shape = [1024]",
+    "error_type": "RuntimeError",
+    "ok": false,
+    "skip_reason": null,
+    "skipped": false
+  },
+  "ref_runtime_ms": null,
+  "runtime_ms": null,
+  "skip_reason": null,
+  "skipped": false,
+  "speedup": null
+}

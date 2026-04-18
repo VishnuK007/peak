@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776482164,
+  "created_at": 1776482051,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_088abfb95dc66ce30069e2f703792081908e44ad49ea5f225c",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_088abfb95dc66ce30069e2f703f7508190a9b9295e7914f5ec",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport triton\nimport triton.language as tl\n\n\n_SUPPORTED_DTYPES = {torch.float16, torch.bfloat16, torch.float32}\n_SM_COUNT_CACHE = {}\n\n\n@triton.jit\ndef _exp_kernel_persistent(\n    x_ptr,\n    out_ptr,\n    n_elements,\n    BLOCK_SIZE: tl.constexpr,\n    BLOCKS_PER_PROGRAM: tl.constexpr,\n    STREAMING_LOAD: tl.constexpr,\n):\n    pid = tl.program_id(axis=0)\n    num_pid = tl.num_programs(axis=0)\n\n    lane_offsets = tl.arange(0, BLOCK_SIZE)\n    lane_offsets = tl.max_contiguous(lane_offsets, BLOCK_SIZE)\n\n    chunk_size = BLOCK_SIZE * BLOCKS_PER_PROGRAM\n    start = pid * chunk_size\n    stride = num_pid * chunk_size\n\n    for base in tl.range(start, n_elements, stride):\n        for i in tl.static_range(0, BLOCKS_PER_PROGRAM):\n            block_base = base + i * BLOCK_SIZE\n            offsets = block_base + lane_offsets\n            mask = offsets < n_elements\n\n            if STREAMING_LOAD:\n                x = tl.load(\n                    x_ptr + offsets,\n                    mask=mask,\n                    other=0.0,\n                    cache_modifier=\".cg\",\n                    eviction_policy=\"evict_first\",\n                )\n            else:\n                x = tl.load(x_ptr + offsets, mask=mask, other=0.0)\n\n            y = tl.exp(x.to(tl.float32))\n            tl.store(out_ptr + offsets, y, mask=mask)\n\n\ndef _can_use_triton(x: torch.Tensor) -> bool:\n    return (\n        isinstance(x, torch.Tensor)\n        and x.is_cuda\n        and x.dtype in _SUPPORTED_DTYPES\n        and x.is_contiguous()\n        and x.numel() > 0\n    )\n\n\ndef _get_sm_count(device: torch.device) -> int:\n    idx = device.index\n    if idx is None:\n        idx = torch.cuda.current_device()\n    sm_count = _SM_COUNT_CACHE.get(idx)\n    if sm_count is None:\n        sm_count = torch.cuda.get_device_properties(device).multi_processor_count\n        _SM_COUNT_CACHE[idx] = sm_count\n    return sm_count\n\n\ndef _select_launch_config(n_elements: int, dtype: torch.dtype, sm_count: int):\n    if dtype == torch.float32:\n        if n_elements < 2048:\n            block_size, blocks_per_program, num_warps, num_stages = 128, 1, 2, 2\n        elif n_elements < 65536:\n            block_size, blocks_per_program, num_warps, num_stages = 256, 1, 4, 2\n        elif n_elements < (1 << 20):\n            block_size, blocks_per_program, num_warps, num_stages = 256, 2, 4, 2\n        else:\n            block_size, blocks_per_program, num_warps, num_stages = 256, 4, 4, 2\n    else:\n        if n_elements < 4096:\n            block_size, blocks_per_program, num_warps, num_stages = 256, 1, 4, 2\n        elif n_elements < 131072:\n            block_size, blocks_per_program, num_warps, num_stages = 512, 1, 4, 2\n        elif n_elements < (1 << 21):\n            block_size, blocks_per_program, num_warps, num_stages = 512, 2, 4, 2\n        else:\n            block_size, blocks_per_program, num_warps, num_stages = 512, 4, 4, 2\n\n    chunk_size = block_size * blocks_per_program\n    num_chunks = triton.cdiv(n_elements, chunk_size)\n\n    if blocks_per_program <= 2:\n        max_programs = sm_count * 4\n    else:\n        max_programs = sm_count * 3\n\n    grid = max(1, min(num_chunks, max_programs))\n    streaming_load = grid < num_chunks and n_elements >= 65536\n\n    return (\n        block_size,\n        blocks_per_program,\n        num_warps,\n        num_stages,\n        grid,\n        streaming_load,\n    )\n\n\ndef _triton_exp(x: torch.Tensor) -> torch.Tensor:\n    out = torch.empty_like(x)\n    n_elements = x.numel()\n    sm_count = _get_sm_count(x.device)\n\n    (\n        block_size,\n        blocks_per_program,\n        num_warps,\n        num_stages,\n        grid,\n        streaming_load,\n    ) = _select_launch_config(n_elements, x.dtype, sm_count)\n\n    _exp_kernel_persistent[(grid,)](\n        x,\n        out,\n        n_elements,\n        BLOCK_SIZE=block_size,\n        BLOCKS_PER_PROGRAM=blocks_per_program,\n        STREAMING_LOAD=streaming_load,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n    return out\n\n\nclass _TritonExpFunction(torch.autograd.Function):\n    @staticmethod\n    def forward(ctx, x: torch.Tensor):\n        y = _triton_exp(x)\n        ctx.save_for_backward(y)\n        return y\n\n    @staticmethod\n    def backward(ctx, grad_output: torch.Tensor):\n        (y,) = ctx.saved_tensors\n        return grad_output * y\n\n\ndef run(*inputs):\n    if len(inputs) != 1:\n        raise TypeError(f\"run expected 1 input, got {len(inputs)}\")\n    x = inputs[0]\n    if _can_use_triton(x):\n        if torch.is_grad_enabled() and x.requires_grad:\n            return _TritonExpFunction.apply(x)\n        return _triton_exp(x)\n    return torch.exp(x)\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_088abfb95dc66ce30069e2f76903a881909b852de240afb5fb",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 4512,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 8147,
+    "output_tokens_details": {
+      "reasoning_tokens": 6907
+    },
+    "total_tokens": 12659
+  },
+  "user": null
+}

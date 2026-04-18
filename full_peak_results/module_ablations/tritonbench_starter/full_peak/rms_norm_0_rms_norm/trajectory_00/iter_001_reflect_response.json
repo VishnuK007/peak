@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776489568,
+  "created_at": 1776489397,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_03addfa9ef770ba60069e313b5c43c8197aa15586e4f675655",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_03addfa9ef770ba60069e313b634ac8197a4d610bf86dbae86",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport math\nfrom typing import Any, Optional, Tuple\n\nimport torch\nimport torch.nn as nn\nimport torch.nn.functional as F\n\ntry:\n    import triton\n    import triton.language as tl\nexcept Exception:\n    triton = None\n    tl = None\n\n__all__ = [\"run\"]\n\n\ndef _is_tensor(x: Any) -> bool:\n    return torch.is_tensor(x)\n\n\ndef _is_module(x: Any) -> bool:\n    return isinstance(x, nn.Module)\n\n\ndef _is_int_like(x: Any) -> bool:\n    return isinstance(x, int) and not isinstance(x, bool)\n\n\ndef _is_float_like(x: Any) -> bool:\n    return isinstance(x, float)\n\n\ndef _is_shape_arg(x: Any) -> bool:\n    if isinstance(x, torch.Size):\n        return True\n    if _is_int_like(x):\n        return True\n    if isinstance(x, (tuple, list)):\n        return all(_is_int_like(v) for v in x)\n    return False\n\n\ndef _shape_tuple(x: Any) -> Optional[Tuple[int, ...]]:\n    if x is None:\n        return None\n    if isinstance(x, torch.Size):\n        return tuple(int(v) for v in x)\n    if _is_int_like(x):\n        return (int(x),)\n    if isinstance(x, (tuple, list)) and all(_is_int_like(v) for v in x):\n        return tuple(int(v) for v in x)\n    return None\n\n\ndef _default_eps(x: torch.Tensor) -> float:\n    return float(torch.finfo(x.dtype).eps)\n\n\ndef _module_eps(module: nn.Module, x: torch.Tensor) -> float:\n    for name in (\"eps\", \"variance_epsilon\", \"variance_eps\"):\n        if hasattr(module, name):\n            v = getattr(module, name)\n            if v is None:\n                return _default_eps(x)\n            return float(v)\n    return _default_eps(x)\n\n\ndef _module_weight(module: nn.Module) -> Optional[torch.Tensor]:\n    w = getattr(module, \"weight\", None)\n    return w if torch.is_tensor(w) else None\n\n\ndef _module_normalized_shape(module: nn.Module, weight: Optional[torch.Tensor]) -> Optional[Tuple[int, ...]]:\n    if hasattr(module, \"normalized_shape\"):\n        ns = _shape_tuple(getattr(module, \"normalized_shape\"))\n        if ns is not None:\n            return ns\n    if weight is not None:\n        return tuple(weight.shape)\n    return None\n\n\ndef _prod(xs: Tuple[int, ...]) -> int:\n    p = 1\n    for v in xs:\n        p *= int(v)\n    return p\n\n\nclass _Spec:\n    __slots__ = (\"x\", \"weight\", \"normalized_shape\", \"eps\", \"module\", \"exact_module_call\")\n\n    def __init__(\n        self,\n        x: torch.Tensor,\n        weight: Optional[torch.Tensor],\n        normalized_shape: Optional[Tuple[int, ...]],\n        eps: Optional[float],\n        module: Optional[nn.Module],\n        exact_module_call: bool,\n    ):\n        self.x = x\n        self.weight = weight\n        self.normalized_shape = normalized_shape\n        self.eps = eps\n        self.module = module\n        self.exact_module_call = exact_module_call\n\n\ndef _parse_with_module(inputs) -> Optional[_Spec]:\n    modules = [v for v in inputs if _is_module(v)]\n    if not modules:\n        return None\n\n    module = modules[0]\n    tensors = [v for v in inputs if _is_tensor(v)]\n    if not tensors:\n        return None\n\n    mod_weight = _module_weight(module)\n\n    if len(tensors) == 1:\n        x = tensors[0]\n        weight = mod_weight\n        exact_module_call = True\n    else:\n        x = max(tensors, key=lambda t: (t.numel(), t.ndim))\n        others = [t for t in tensors if t is not x]\n        weight = None\n        if mod_weight is not None:\n            for t in others:\n                if tuple(t.shape) == tuple(mod_weight.shape):\n                    weight = t\n                    break\n        if weight is None and others:\n            weight = min(others, key=lambda t: (t.numel(), t.ndim))\n        exact_module_call = (weight is mod_weight) or (\n            mod_weight is not None and weight is not None and weight.data_ptr() == mod_weight.data_ptr()\n        )\n\n    eps = None\n    shape = None\n    for v in inputs:\n        if _is_float_like(v):\n            eps = float(v)\n        elif _is_shape_arg(v):\n            st = _shape_tuple(v)\n            if st is not None:\n                shape = st\n\n    if shape is None:\n        shape = _module_normalized_shape(module, weight)\n\n    if eps is None:\n        eps = _module_eps(module, x)\n\n    return _Spec(x=x, weight=weight, normalized_shape=shape, eps=eps, module=module, exact_module_call=exact_module_call)\n\n\ndef _parse_tensor_only(inputs) -> Optional[_Spec]:\n    n = len(inputs)\n\n    if n == 2 and _is_tensor(inputs[0]) and _is_tensor(inputs[1]):\n        x, weight = inputs\n        return _Spec(x=x, weight=weight, normalized_shape=tuple(weight.shape), eps=None, module=None, exact_module_call=False)\n\n    if n == 3:\n        a, b, c = inputs\n        if _is_shape_arg(a) and _is_tensor(b) and _is_tensor(c):\n            return _Spec(x=b, weight=c, normalized_shape=_shape_tuple(a), eps=None, module=None, exact_module_call=False)\n        if _is_tensor(a) and _is_shape_arg(b) and _is_tensor(c):\n            return _Spec(x=a, weight=c, normalized_shape=_shape_tuple(b), eps=None, module=None, exact_module_call=False)\n        if _is_tensor(a) and _is_tensor(b) and (_is_float_like(c) or _is_int_like(c)):\n            return _Spec(\n                x=a,\n                weight=b,\n                normalized_shape=tuple(b.shape),\n                eps=float(c),\n                module=None,\n                exact_module_call=False,\n            )\n\n    if n == 4:\n        a, b, c, d = inputs\n        if _is_tensor(a) and _is_shape_arg(b) and _is_tensor(c) and (_is_float_like(d) or _is_int_like(d)):\n            return _Spec(\n                x=a,\n                weight=c,\n                normalized_shape=_shape_tuple(b),\n                eps=float(d),\n                module=None,\n                exact_module_call=False,\n            )\n        if _is_shape_arg(a) and _is_tensor(b) and _is_tensor(c) and (_is_float_like(d) or _is_int_like(d)):\n            return _Spec(\n                x=b,\n                weight=c,\n                normalized_shape=_shape_tuple(a),\n                eps=float(d),\n                module=None,\n                exact_module_call=False,\n            )\n        if _is_tensor(a) and _is_tensor(b) and _is_shape_arg(c) and (_is_float_like(d) or _is_int_like(d)):\n            return _Spec(\n                x=a,\n                weight=b,\n                normalized_shape=_shape_tuple(c),\n                eps=float(d),\n                module=None,\n                exact_module_call=False,\n            )\n\n    tensors = [v for v in inputs if _is_tensor(v)]\n    if not tensors:\n        return None\n\n    x = max(tensors, key=lambda t: (t.numel(), t.ndim))\n    others = [t for t in tensors if t is not x]\n    weight = min(others, key=lambda t: (t.numel(), t.ndim)) if others else None\n\n    eps = None\n    shape = None\n    for v in inputs:\n        if _is_float_like(v):\n            eps = float(v)\n        elif _is_shape_arg(v):\n            st = _shape_tuple(v)\n            if st is not None:\n                shape = st\n\n    if shape is None and weight is not None:\n        shape = tuple(weight.shape)\n\n    return _Spec(x=x, weight=weight, normalized_shape=shape, eps=eps, module=None, exact_module_call=False)\n\n\ndef _parse_inputs(inputs) -> _Spec:\n    spec = _parse_with_module(inputs)\n    if spec is not None:\n        return spec\n    spec = _parse_tensor_only(inputs)\n    if spec is not None:\n        return spec\n    raise TypeError(f\"unsupported rms_norm input signature: {[type(v) for v in inputs]}\")\n\n\ndef _reference_rms_norm(\n    x: torch.Tensor,\n    weight: Optional[torch.Tensor],\n    normalized_shape: Optional[Tuple[int, ...]],\n    eps: Optional[float],\n) -> torch.Tensor:\n    if normalized_shape is None:\n        if weight is not None:\n            normalized_shape = tuple(weight.shape)\n        else:\n            normalized_shape = (x.shape[-1],)\n\n    if eps is None:\n        eps = _default_eps(x)\n\n    if hasattr(F, \"rms_norm\"):\n        try:\n            return F.rms_norm(x, normalized_shape, weight, eps)\n        except Exception:\n            pass\n\n    nd = len(normalized_shape)\n    dims = tuple(range(x.ndim - nd, x.ndim))\n    xf = x.to(torch.float32)\n    variance = xf.pow(2).mean(dim=dims, keepdim=True)\n    y = xf * torch.rsqrt(variance + float(eps))\n    if weight is not None:\n        y = y * weight\n    return y.to(x.dtype if weight is None or weight.dtype == x.dtype else torch.promote_types(x.dtype, weight.dtype))\n\n\ndef _standardizable_to_last_dim(\n    x: torch.Tensor,\n    weight: torch.Tensor,\n    normalized_shape: Optional[Tuple[int, ...]],\n) -> bool:\n    if weight is None:\n        return False\n    if x.ndim < weight.ndim or weight.ndim < 1:\n        return False\n    if normalized_shape is None:\n        normalized_shape = tuple(weight.shape)\n    if tuple(weight.shape) != tuple(normalized_shape):\n        return False\n    if tuple(x.shape[-weight.ndim:]) != tuple(weight.shape):\n        return False\n    return True\n\n\ndef _can_use_triton(\n    x: torch.Tensor,\n    weight: Optional[torch.Tensor],\n    normalized_shape: Optional[Tuple[int, ...]],\n    eps: Optional[float],\n) -> bool:\n    if triton is None or tl is None:\n        return False\n    if weight is None:\n        return False\n    if not x.is_cuda or not weight.is_cuda:\n        return False\n    if x.device != weight.device:\n        return False\n    if x.dtype not in (torch.float16, torch.bfloat16, torch.float32):\n        return False\n    if weight.dtype != x.dtype:\n        return False\n    if not _standardizable_to_last_dim(x, weight, normalized_shape):\n        return False\n    if x.numel() == 0 or weight.numel() == 0:\n        return False\n    if eps is None:\n        return True\n    try:\n        float(eps)\n    except Exception:\n        return False\n    return True\n\n\nif triton is not None:\n\n    @triton.autotune(\n        configs=[\n            triton.Config({\"BLOCK_SIZE\": 128}, num_warps=4, num_stages=2),\n            triton.Config({\"BLOCK_SIZE\": 256}, num_warps=4, num_stages=2),\n            triton.Config({\"BLOCK_SIZE\": 256}, num_warps=8, num_stages=2),\n            triton.Config({\"BLOCK_SIZE\": 512}, num_warps=4, num_stages=2),\n            triton.Config({\"BLOCK_SIZE\": 512}, num_warps=8, num_stages=2),\n            triton.Config({\"BLOCK_SIZE\": 1024}, num_warps=8, num_stages=2),\n        ],\n        key=[\"H\"],\n    )\n    @triton.jit\n    def _rms_norm_fwd_kernel(\n        x_ptr,\n        w_ptr,\n        y_ptr,\n        H,\n        stride_xm,\n        stride_xh,\n        stride_ym,\n        stride_yh,\n        stride_wh,\n        eps,\n        BLOCK_SIZE: tl.constexpr,\n    ):\n        row = tl.program_id(0)\n        cols = tl.arange(0, BLOCK_SIZE)\n\n        x_row_ptr = x_ptr + row * stride_xm\n        y_row_ptr = y_ptr + row * stride_ym\n\n        sumsq = tl.zeros((), dtype=tl.float32)\n\n        for start in range(0, H, BLOCK_SIZE):\n            offs = start + cols\n            mask = offs < H\n            x = tl.load(x_row_ptr + offs * stride_xh, mask=mask, other=0.0).to(tl.float32)\n            sumsq += tl.sum(x * x, axis=0)\n\n        inv_rms = tl.rsqrt(sumsq / H + eps)\n\n        for start in range(0, H, BLOCK_SIZE):\n            offs = start + cols\n            mask = offs < H\n            x = tl.load(x_row_ptr + offs * stride_xh, mask=mask, other=0.0).to(tl.float32)\n            w = tl.load(w_ptr + offs * stride_wh, mask=mask, other=0.0).to(tl.float32)\n            y = x * inv_rms * w\n            tl.store(y_row_ptr + offs * stride_yh, y, mask=mask)\n\n\ndef _rms_norm_triton(x: torch.Tensor, weight: torch.Tensor, eps: Optional[float]) -> torch.Tensor:\n    if eps is None:\n        eps = _default_eps(x)\n\n    norm_shape = tuple(weight.shape)\n    H = weight.numel()\n\n    if x.is_contiguous():\n        x_base = x\n    else:\n        x_base = x.contiguous()\n\n    x_flat = x_base.view(-1, H)\n    w_flat = weight.contiguous().view(H)\n    y_base = torch.empty_like(x_base)\n    y_flat = y_base.view(-1, H)\n\n    grid = (x_flat.shape[0],)\n    _rms_norm_fwd_kernel[grid](\n        x_flat,\n        w_flat,\n        y_flat,\n        H,\n        x_flat.stride(0),\n        x_flat.stride(1),\n        y_flat.stride(0),\n        y_flat.stride(1),\n        w_flat.stride(0),\n        float(eps),\n    )\n    return y_base.view_as(x_base).reshape(x.shape)\n\n\ndef run(*inputs):\n    spec = _parse_inputs(inputs)\n\n    x = spec.x\n    weight = spec.weight\n    normalized_shape = spec.normalized_shape\n    eps = spec.eps\n\n    if normalized_shape is None and weight is not None:\n        normalized_shape = tuple(weight.shape)\n    if eps is None:\n        eps = _module_eps(spec.module, x) if spec.module is not None else _default_eps(x)\n\n    if _can_use_triton(x, weight, normalized_shape, eps):\n        return _rms_norm_triton(x, weight, eps)\n\n    if spec.module is not None and spec.exact_module_call:\n        return spec.module(x)\n\n    return _reference_rms_norm(x, weight, normalized_shape, eps)\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_03addfa9ef770ba60069e3143f313881978675f2d4a12de6f9",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 1626,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 11644,
+    "output_tokens_details": {
+      "reasoning_tokens": 8382
+    },
+    "total_tokens": 13270
+  },
+  "user": null
+}

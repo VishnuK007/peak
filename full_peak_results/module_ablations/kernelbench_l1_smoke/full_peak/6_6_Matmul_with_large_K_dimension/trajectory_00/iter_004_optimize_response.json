@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776480959,
+  "created_at": 1776480793,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_0cc137af718e09060069e2f2193f708197929a3f282bfe858e",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 24000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_0cc137af718e09060069e2f219f32c819796ccc8995c402396",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport functools\n\nimport torch\nimport torch.nn as nn\nimport triton\nimport triton.language as tl\n\n\n@triton.jit\ndef _matmul_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    M,\n    N,\n    K,\n    stride_am,\n    stride_ak,\n    stride_bk,\n    stride_bn,\n    stride_cm,\n    stride_cn,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    GROUP_M: tl.constexpr,\n    EVEN_K: tl.constexpr,\n):\n    pid = tl.program_id(0)\n\n    num_pid_m = tl.cdiv(M, BLOCK_M)\n    num_pid_n = tl.cdiv(N, BLOCK_N)\n    num_pid_in_group = GROUP_M * num_pid_n\n    group_id = pid // num_pid_in_group\n    first_pid_m = group_id * GROUP_M\n    group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)\n\n    pid_in_group = pid % num_pid_in_group\n    pid_m = first_pid_m + (pid_in_group % group_size_m)\n    pid_n = pid_in_group // group_size_m\n\n    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n\n    num_k_tiles = tl.cdiv(K, BLOCK_K)\n    for k_tile in range(0, num_k_tiles):\n        offs_k = k_tile * BLOCK_K + tl.arange(0, BLOCK_K)\n\n        a_ptrs = a_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak\n        b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn\n\n        if EVEN_K:\n            a = tl.load(\n                a_ptrs,\n                mask=offs_m[:, None] < M,\n                other=0.0,\n                cache_modifier=\".cg\",\n            )\n            b = tl.load(\n                b_ptrs,\n                mask=offs_n[None, :] < N,\n                other=0.0,\n                cache_modifier=\".cg\",\n            )\n        else:\n            a = tl.load(\n                a_ptrs,\n                mask=(offs_m[:, None] < M) & (offs_k[None, :] < K),\n                other=0.0,\n                cache_modifier=\".cg\",\n            )\n            b = tl.load(\n                b_ptrs,\n                mask=(offs_k[:, None] < K) & (offs_n[None, :] < N),\n                other=0.0,\n                cache_modifier=\".cg\",\n            )\n\n        acc = tl.dot(a, b, acc)\n\n    c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :] * stride_cn\n    c_mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)\n    tl.store(c_ptrs, acc, mask=c_mask)\n\n\n@triton.jit\ndef _matmul_splitk_kernel(\n    a_ptr,\n    b_ptr,\n    c_ptr,\n    M,\n    N,\n    K,\n    stride_am,\n    stride_ak,\n    stride_bk,\n    stride_bn,\n    stride_cm,\n    stride_cn,\n    BLOCK_M: tl.constexpr,\n    BLOCK_N: tl.constexpr,\n    BLOCK_K: tl.constexpr,\n    SPLIT_K: tl.constexpr,\n    GROUP_M: tl.constexpr,\n    EVEN_K: tl.constexpr,\n):\n    pid = tl.program_id(0)\n    pid_k = tl.program_id(1)\n\n    num_pid_m = tl.cdiv(M, BLOCK_M)\n    num_pid_n = tl.cdiv(N, BLOCK_N)\n    num_pid_in_group = GROUP_M * num_pid_n\n    group_id = pid // num_pid_in_group\n    first_pid_m = group_id * GROUP_M\n    group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)\n\n    pid_in_group = pid % num_pid_in_group\n    pid_m = first_pid_m + (pid_in_group % group_size_m)\n    pid_n = pid_in_group // group_size_m\n\n    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n\n    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n\n    num_k_tiles = tl.cdiv(K, BLOCK_K * SPLIT_K)\n    for k_tile in range(0, num_k_tiles):\n        offs_k = (k_tile * SPLIT_K + pid_k) * BLOCK_K + tl.arange(0, BLOCK_K)\n\n        a_ptrs = a_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak\n        b_ptrs = b_ptr + offs_k[:, None] * stride_bk + offs_n[None, :] * stride_bn\n\n        if EVEN_K:\n            a = tl.load(\n                a_ptrs,\n                mask=offs_m[:, None] < M,\n                other=0.0,\n                cache_modifier=\".cg\",\n            )\n            b = tl.load(\n                b_ptrs,\n                mask=offs_n[None, :] < N,\n                other=0.0,\n                cache_modifier=\".cg\",\n            )\n        else:\n            a = tl.load(\n                a_ptrs,\n                mask=(offs_m[:, None] < M) & (offs_k[None, :] < K),\n                other=0.0,\n                cache_modifier=\".cg\",\n            )\n            b = tl.load(\n                b_ptrs,\n                mask=(offs_k[:, None] < K) & (offs_n[None, :] < N),\n                other=0.0,\n                cache_modifier=\".cg\",\n            )\n\n        acc = tl.dot(a, b, acc)\n\n    c_ptrs = c_ptr + offs_m[:, None] * stride_cm + offs_n[None, :] * stride_cn\n    c_mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)\n    tl.atomic_add(c_ptrs, acc, mask=c_mask)\n\n\ndef _is_supported_low_precision(a: torch.Tensor, b: torch.Tensor) -> bool:\n    return (\n        a.is_cuda\n        and b.is_cuda\n        and a.device == b.device\n        and a.dim() == 2\n        and b.dim() == 2\n        and a.dtype == b.dtype\n        and a.dtype in (torch.float16, torch.bfloat16)\n        and a.shape[1] == b.shape[0]\n        and a.numel() > 0\n        and b.numel() > 0\n        and a.is_contiguous()\n        and b.is_contiguous()\n    )\n\n\n@functools.lru_cache(maxsize=None)\ndef _get_sm_count(device_index: int) -> int:\n    return torch.cuda.get_device_properties(device_index).multi_processor_count\n\n\ndef _choose_config(a: torch.Tensor, b: torch.Tensor):\n    M, K = a.shape\n    _, N = b.shape\n\n    block_m = 64 if M >= 64 else 32\n    block_n = 64 if N >= 64 else 32\n    block_k = 64\n    group_m = 8 if block_m == 64 else 4\n\n    tiles = triton.cdiv(M, block_m) * triton.cdiv(N, block_n)\n    sm_count = _get_sm_count(a.device.index if a.device.index is not None else torch.cuda.current_device())\n\n    if K >= 262144:\n        max_split_k = 8\n    elif K >= 65536:\n        max_split_k = 4\n    elif K >= 16384:\n        max_split_k = 2\n    else:\n        max_split_k = 1\n\n    target_ctas = sm_count + sm_count // 2\n    split_k = 1\n    while split_k < max_split_k and tiles * split_k < target_ctas:\n        split_k *= 2\n\n    num_warps = 4 if block_m * block_n <= 4096 else 8\n    num_stages = 4 if split_k > 1 and K >= 65536 else 3\n    return block_m, block_n, block_k, split_k, group_m, num_warps, num_stages\n\n\ndef _triton_matmul_low_precision(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n    M, K = a.shape\n    _, N = b.shape\n\n    block_m, block_n, block_k, split_k, group_m, num_warps, num_stages = _choose_config(a, b)\n    tiles = triton.cdiv(M, block_m) * triton.cdiv(N, block_n)\n\n    if split_k == 1:\n        out = torch.empty((M, N), device=a.device, dtype=a.dtype)\n        even_k = (K % block_k) == 0\n        _matmul_kernel[(tiles,)](\n            a,\n            b,\n            out,\n            M,\n            N,\n            K,\n            a.stride(0),\n            a.stride(1),\n            b.stride(0),\n            b.stride(1),\n            out.stride(0),\n            out.stride(1),\n            BLOCK_M=block_m,\n            BLOCK_N=block_n,\n            BLOCK_K=block_k,\n            GROUP_M=group_m,\n            EVEN_K=even_k,\n            num_warps=num_warps,\n            num_stages=num_stages,\n        )\n        return out\n\n    out_fp32 = torch.zeros((M, N), device=a.device, dtype=torch.float32)\n    even_k = (K % (block_k * split_k)) == 0\n    _matmul_splitk_kernel[(tiles, split_k)](\n        a,\n        b,\n        out_fp32,\n        M,\n        N,\n        K,\n        a.stride(0),\n        a.stride(1),\n        b.stride(0),\n        b.stride(1),\n        out_fp32.stride(0),\n        out_fp32.stride(1),\n        BLOCK_M=block_m,\n        BLOCK_N=block_n,\n        BLOCK_K=block_k,\n        SPLIT_K=split_k,\n        GROUP_M=group_m,\n        EVEN_K=even_k,\n        num_warps=num_warps,\n        num_stages=num_stages,\n    )\n    return out_fp32.to(dtype=a.dtype)\n\n\nclass _TritonMatmulFn(torch.autograd.Function):\n    @staticmethod\n    def forward(ctx, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n        ctx.save_for_backward(a, b)\n        return _triton_matmul_low_precision(a, b)\n\n    @staticmethod\n    def backward(ctx, grad_output: torch.Tensor):\n        a, b = ctx.saved_tensors\n        grad_a = grad_b = None\n\n        if ctx.needs_input_grad[0]:\n            grad_a = torch.matmul(grad_output, b.transpose(0, 1))\n        if ctx.needs_input_grad[1]:\n            grad_b = torch.matmul(a.transpose(0, 1), grad_output)\n\n        return grad_a, grad_b\n\n\ndef _matmul_dispatch(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:\n    if _is_supported_low_precision(a, b):\n        if a.requires_grad or b.requires_grad:\n            return _TritonMatmulFn.apply(a, b)\n        return _triton_matmul_low_precision(a, b)\n    return torch.matmul(a, b)\n\n\nclass ModelNew(nn.Module):\n    def __init__(self):\n        super(ModelNew, self).__init__()\n\n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        return _matmul_dispatch(A, B)\n\n\nM = 256\nN = 256\nK = 131072 * 4\n\n\ndef get_inputs():\n    A = torch.rand(M, K)\n    B = torch.rand(K, N)\n    return [A, B]\n\n\ndef get_init_inputs():\n    return []\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_0cc137af718e09060069e2f2a724648197b4a9d63db866f1b2",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 10300,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 11363,
+    "output_tokens_details": {
+      "reasoning_tokens": 8759
+    },
+    "total_tokens": 21663
+  },
+  "user": null
+}

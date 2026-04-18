@@ -1,0 +1,28 @@
+{
+  "compiled": true,
+  "correctness": true,
+  "error_message": null,
+  "error_type": null,
+  "ok": true,
+  "peak_memory_bytes": 6713014272,
+  "raw": {
+    "bridge_returncode": 0,
+    "compiled": true,
+    "correctness": true,
+    "metadata": {
+      "baseline_backend": "eager_layer_norm"
+    },
+    "ok": true,
+    "peak_memory_bytes": 6713014272,
+    "ref_runtime_ms": 5.596159934997559,
+    "runtime_ms": 5.618688106536865,
+    "skip_reason": null,
+    "skipped": false,
+    "speedup": 0.9959904926003817
+  },
+  "ref_runtime_ms": 5.596159934997559,
+  "runtime_ms": 5.618688106536865,
+  "skip_reason": null,
+  "skipped": false,
+  "speedup": 0.9959904926003817
+}

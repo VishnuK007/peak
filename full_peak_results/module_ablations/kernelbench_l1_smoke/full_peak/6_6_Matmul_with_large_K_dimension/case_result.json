@@ -1,0 +1,255 @@
+{
+  "case": {
+    "case_id": "6",
+    "display_name": "6_Matmul_with_large_K_dimension_",
+    "metadata": {
+      "level": 1,
+      "problem_id": 6
+    },
+    "prompt_contract": "Return a Python module that defines class `ModelNew(nn.Module)`.\nThe benchmark will compare `ModelNew` against the reference `Model` from the source below.\nPreserve exact semantics and target NVIDIA GPUs with Triton.",
+    "reference_source": "import torch\nimport torch.nn as nn\n\nclass Model(nn.Module):\n    \"\"\"\n    Simple model that performs a single matrix multiplication (C = A * B) with a large K dimension\n    \"\"\"\n    def __init__(self):\n        super(Model, self).__init__()\n    \n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        \"\"\"\n        Performs matrix multiplication of A and B.\n\n        Args:\n            A: Input tensor of shape (M, K)\n            B: Input tensor of shape (K, N)\n\n        Returns:\n            Output tensor of shape (M, N)\n        \"\"\"\n        return torch.matmul(A, B)\n\nM = 256\nN = 256\nK = 131072 * 4\n\ndef get_inputs():\n    A = torch.rand(M, K)\n    B = torch.rand(K, N)\n    return [A, B]\n\ndef get_init_inputs():\n    return []  # No special initialization inputs needed",
+    "source_path": "/home/albyswims12/School/CSE_583/peak/external/KernelBench/KernelBench/level1/6_Matmul_with_large_K_dimension_.py",
+    "suite_kind": "kernelbench",
+    "suite_name": "kernelbench_l1_smoke"
+  },
+  "output_dir": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension",
+  "selected_iteration": 1,
+  "selected_trajectory": 0,
+  "trajectories": [
+    {
+      "records": [
+        {
+          "action": "generate",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_000_generate.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 1082261504,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "correctness_trials": "(5 / 5)",
+                "device": "cuda:0",
+                "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU"
+              },
+              "ok": true,
+              "peak_memory_bytes": 1082261504,
+              "ref_runtime_ms": 0.016399999999999998,
+              "runtime_ms": 0.023399999999999997,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 0.7008547008547008
+            },
+            "ref_runtime_ms": 0.016399999999999998,
+            "runtime_ms": 0.023399999999999997,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 0.7008547008547008
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_000_generate_eval.json",
+          "iteration": 0,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_000_generate_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_000_generate_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_001_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 1082261504,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "correctness_trials": "(5 / 5)",
+                "device": "cuda:0",
+                "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU"
+              },
+              "ok": true,
+              "peak_memory_bytes": 1082261504,
+              "ref_runtime_ms": 0.0106,
+              "runtime_ms": 0.010199999999999999,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 1.0392156862745099
+            },
+            "ref_runtime_ms": 0.0106,
+            "runtime_ms": 0.010199999999999999,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 1.0392156862745099
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_001_optimize_eval.json",
+          "iteration": 1,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_001_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_001_optimize_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_002_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 1082261504,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "correctness_trials": "(5 / 5)",
+                "device": "cuda:0",
+                "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU"
+              },
+              "ok": true,
+              "peak_memory_bytes": 1082261504,
+              "ref_runtime_ms": 0.0108,
+              "runtime_ms": 0.0111,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 0.972972972972973
+            },
+            "ref_runtime_ms": 0.0108,
+            "runtime_ms": 0.0111,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 0.972972972972973
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_002_optimize_eval.json",
+          "iteration": 2,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_002_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_002_optimize_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_003_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 1082261504,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "correctness_trials": "(5 / 5)",
+                "device": "cuda:0",
+                "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU"
+              },
+              "ok": true,
+              "peak_memory_bytes": 1082261504,
+              "ref_runtime_ms": 0.0101,
+              "runtime_ms": 0.010199999999999999,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 0.9901960784313726
+            },
+            "ref_runtime_ms": 0.0101,
+            "runtime_ms": 0.010199999999999999,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 0.9901960784313726
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_003_optimize_eval.json",
+          "iteration": 3,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_003_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_003_optimize_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_004_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 1082261504,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "correctness_trials": "(5 / 5)",
+                "device": "cuda:0",
+                "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU"
+              },
+              "ok": true,
+              "peak_memory_bytes": 1082261504,
+              "ref_runtime_ms": 0.010199999999999999,
+              "runtime_ms": 0.0104,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 0.9807692307692307
+            },
+            "ref_runtime_ms": 0.010199999999999999,
+            "runtime_ms": 0.0104,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 0.9807692307692307
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_004_optimize_eval.json",
+          "iteration": 4,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_004_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_004_optimize_response.json"
+        },
+        {
+          "action": "optimize",
+          "candidate_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_005_optimize.py",
+          "evaluation": {
+            "compiled": true,
+            "correctness": true,
+            "error_message": null,
+            "error_type": null,
+            "ok": true,
+            "peak_memory_bytes": 1082261504,
+            "raw": {
+              "bridge_returncode": 0,
+              "compiled": true,
+              "correctness": true,
+              "metadata": {
+                "correctness_trials": "(5 / 5)",
+                "device": "cuda:0",
+                "hardware": "NVIDIA GeForce RTX 3070 Laptop GPU"
+              },
+              "ok": true,
+              "peak_memory_bytes": 1082261504,
+              "ref_runtime_ms": 0.0101,
+              "runtime_ms": 0.0104,
+              "skip_reason": null,
+              "skipped": false,
+              "speedup": 0.9711538461538461
+            },
+            "ref_runtime_ms": 0.0101,
+            "runtime_ms": 0.0104,
+            "skip_reason": null,
+            "skipped": false,
+            "speedup": 0.9711538461538461
+          },
+          "evaluation_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_005_optimize_eval.json",
+          "iteration": 5,
+          "prompt_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_005_optimize_prompt.txt",
+          "response_path": "/home/albyswims12/School/CSE_583/peak/runs/module_ablations/kernelbench_l1_smoke/full_peak/6_6_Matmul_with_large_K_dimension/trajectory_00/iter_005_optimize_response.json"
+        }
+      ],
+      "selected_iteration": 1,
+      "trajectory_index": 0
+    }
+  ],
+  "variant_name": "full_peak"
+}

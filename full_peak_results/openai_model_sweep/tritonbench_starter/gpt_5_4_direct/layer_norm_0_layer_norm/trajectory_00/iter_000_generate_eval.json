@@ -1,0 +1,23 @@
+{
+  "compiled": false,
+  "correctness": false,
+  "error_message": "Conflicting meta-parameters: BLOCK_SIZE. Make sure that you don't re-define auto-tuned symbols.",
+  "error_type": "ValueError",
+  "ok": false,
+  "peak_memory_bytes": null,
+  "raw": {
+    "bridge_returncode": 0,
+    "compiled": false,
+    "correctness": false,
+    "error_message": "Conflicting meta-parameters: BLOCK_SIZE. Make sure that you don't re-define auto-tuned symbols.",
+    "error_type": "ValueError",
+    "ok": false,
+    "skip_reason": null,
+    "skipped": false
+  },
+  "ref_runtime_ms": null,
+  "runtime_ms": null,
+  "skip_reason": null,
+  "skipped": false,
+  "speedup": null
+}
