@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776540863,
+  "created_at": 1776540753,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_02b87ea93d2d13ff0069e3dc51de508196af6107b8afc1392b",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 20000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_02b87ea93d2d13ff0069e3dc527fb48196a4435510e8ffac62",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\nimport torch.nn as nn\n\ntry:\n    import triton\n    import triton.language as tl\n\n    _HAS_TRITON = True\nexcept Exception:\n    triton = None\n    tl = None\n    _HAS_TRITON = False\n\n\nif _HAS_TRITON:\n    _AUTOTUNE_CONFIGS = [\n        triton.Config(\n            {\"BLOCK_M\": 128, \"BLOCK_N\": 128, \"BLOCK_K\": 32, \"GROUP_M\": 8},\n            num_stages=4,\n            num_warps=8,\n        ),\n        triton.Config(\n            {\"BLOCK_M\": 128, \"BLOCK_N\": 64, \"BLOCK_K\": 32, \"GROUP_M\": 8},\n            num_stages=4,\n            num_warps=4,\n        ),\n        triton.Config(\n            {\"BLOCK_M\": 64, \"BLOCK_N\": 128, \"BLOCK_K\": 32, \"GROUP_M\": 8},\n            num_stages=4,\n            num_warps=4,\n        ),\n        triton.Config(\n            {\"BLOCK_M\": 64, \"BLOCK_N\": 64, \"BLOCK_K\": 32, \"GROUP_M\": 8},\n            num_stages=4,\n            num_warps=4,\n        ),\n        triton.Config(\n            {\"BLOCK_M\": 128, \"BLOCK_N\": 128, \"BLOCK_K\": 64, \"GROUP_M\": 8},\n            num_stages=3,\n            num_warps=8,\n        ),\n        triton.Config(\n            {\"BLOCK_M\": 64, \"BLOCK_N\": 256, \"BLOCK_K\": 32, \"GROUP_M\": 8},\n            num_stages=3,\n            num_warps=8,\n        ),\n        triton.Config(\n            {\"BLOCK_M\": 256, \"BLOCK_N\": 64, \"BLOCK_K\": 32, \"GROUP_M\": 8},\n            num_stages=3,\n            num_warps=8,\n        ),\n    ]\n\n    @triton.autotune(configs=_AUTOTUNE_CONFIGS, key=[\"M\", \"N\", \"K\"])\n    @triton.jit\n    def _bmm_kernel(\n        A_ptr,\n        B_ptr,\n        C_ptr,\n        M,\n        N,\n        K,\n        stride_ab,\n        stride_am,\n        stride_ak,\n        stride_bb,\n        stride_bk,\n        stride_bn,\n        stride_cb,\n        stride_cm,\n        stride_cn,\n        BLOCK_M: tl.constexpr,\n        BLOCK_N: tl.constexpr,\n        BLOCK_K: tl.constexpr,\n        GROUP_M: tl.constexpr,\n    ):\n        pid = tl.program_id(axis=0)\n        pid_b = tl.program_id(axis=1)\n\n        num_pid_m = tl.cdiv(M, BLOCK_M)\n        num_pid_n = tl.cdiv(N, BLOCK_N)\n\n        num_pid_in_group = GROUP_M * num_pid_n\n        group_id = pid // num_pid_in_group\n        first_pid_m = group_id * GROUP_M\n        group_size_m = tl.minimum(num_pid_m - first_pid_m, GROUP_M)\n\n        pid_in_group = pid % num_pid_in_group\n        pid_m = first_pid_m + (pid_in_group % group_size_m)\n        pid_n = pid_in_group // group_size_m\n\n        offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)\n        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)\n        offs_k = tl.arange(0, BLOCK_K)\n\n        a_ptrs = (\n            A_ptr\n            + pid_b * stride_ab\n            + offs_m[:, None] * stride_am\n            + offs_k[None, :] * stride_ak\n        )\n        b_ptrs = (\n            B_ptr\n            + pid_b * stride_bb\n            + offs_k[:, None] * stride_bk\n            + offs_n[None, :] * stride_bn\n        )\n\n        acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)\n\n        k_remaining = K\n        while k_remaining > 0:\n            k_mask = offs_k < k_remaining\n            a = tl.load(\n                a_ptrs,\n                mask=(offs_m[:, None] < M) & k_mask[None, :],\n                other=0.0,\n            )\n            b = tl.load(\n                b_ptrs,\n                mask=k_mask[:, None] & (offs_n[None, :] < N),\n                other=0.0,\n            )\n            acc += tl.dot(a, b)\n            a_ptrs += BLOCK_K * stride_ak\n            b_ptrs += BLOCK_K * stride_bk\n            k_remaining -= BLOCK_K\n\n        c_ptrs = (\n            C_ptr\n            + pid_b * stride_cb\n            + offs_m[:, None] * stride_cm\n            + offs_n[None, :] * stride_cn\n        )\n        c_mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)\n        tl.store(c_ptrs, acc, mask=c_mask)\n\n\ndef _is_supported_float_tensor(x: torch.Tensor) -> bool:\n    return x.is_floating_point() and x.dtype in (torch.float16, torch.bfloat16, torch.float32)\n\n\ndef _can_use_triton_bmm(A: torch.Tensor, B: torch.Tensor) -> bool:\n    if not _HAS_TRITON:\n        return False\n    if A.device.type != \"cuda\" or B.device.type != \"cuda\":\n        return False\n    if A.ndim != 3 or B.ndim != 3:\n        return False\n    if A.shape[0] != B.shape[0] or A.shape[2] != B.shape[1]:\n        return False\n    if A.dtype != B.dtype:\n        return False\n    if not _is_supported_float_tensor(A) or not _is_supported_float_tensor(B):\n        return False\n    return True\n\n\ndef _bmm_triton_forward(A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n    batch, M, K = A.shape\n    _, _, N = B.shape\n\n    if batch == 0 or M == 0 or N == 0:\n        return torch.empty((batch, M, N), device=A.device, dtype=A.dtype)\n    if K == 0:\n        return torch.zeros((batch, M, N), device=A.device, dtype=A.dtype)\n\n    C = torch.empty((batch, M, N), device=A.device, dtype=A.dtype)\n\n    grid = lambda META: (\n        triton.cdiv(M, META[\"BLOCK_M\"]) * triton.cdiv(N, META[\"BLOCK_N\"]),\n        batch,\n    )\n\n    _bmm_kernel[grid](\n        A,\n        B,\n        C,\n        M,\n        N,\n        K,\n        A.stride(0),\n        A.stride(1),\n        A.stride(2),\n        B.stride(0),\n        B.stride(1),\n        B.stride(2),\n        C.stride(0),\n        C.stride(1),\n        C.stride(2),\n    )\n    return C\n\n\nclass _BMMFunction(torch.autograd.Function):\n    @staticmethod\n    def forward(ctx, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        use_triton = _can_use_triton_bmm(A, B)\n        ctx.use_custom_backward = A.is_floating_point() and B.is_floating_point() and not A.is_complex() and not B.is_complex()\n        if ctx.use_custom_backward and (ctx.needs_input_grad[0] or ctx.needs_input_grad[1]):\n            ctx.save_for_backward(A, B)\n\n        if use_triton:\n            return _bmm_triton_forward(A, B)\n        return torch.bmm(A, B)\n\n    @staticmethod\n    def backward(ctx, grad_output: torch.Tensor):\n        if not ctx.use_custom_backward:\n            return None, None\n\n        A, B = ctx.saved_tensors\n        grad_A = grad_B = None\n\n        if ctx.needs_input_grad[0]:\n            grad_A = torch.bmm(grad_output, B.transpose(1, 2))\n        if ctx.needs_input_grad[1]:\n            grad_B = torch.bmm(A.transpose(1, 2), grad_output)\n\n        return grad_A, grad_B\n\n\nclass ModelNew(nn.Module):\n    \"\"\"\n    Performs batched matrix multiplication (C = A * B) where A, B, and C have the same batch dimension.\n    \"\"\"\n\n    def __init__(self):\n        super(ModelNew, self).__init__()\n\n    def forward(self, A: torch.Tensor, B: torch.Tensor) -> torch.Tensor:\n        if A.is_complex() or B.is_complex():\n            return torch.bmm(A, B)\n        return _BMMFunction.apply(A, B)\n\n\n__all__ = [\"ModelNew\"]\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_02b87ea93d2d13ff0069e3dcac9f548196afe006415a521c5b",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 422,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 7399,
+    "output_tokens_details": {
+      "reasoning_tokens": 5509
+    },
+    "total_tokens": 7821
+  },
+  "user": null
+}

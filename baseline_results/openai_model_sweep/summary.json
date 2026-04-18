@@ -1,0 +1,36 @@
+{
+  "kernelbench_l1_smoke": {
+    "gpt_5_4_direct": {
+      "average_peak_memory_mib": 818.7916666666666,
+      "average_runtime_ms": null,
+      "average_speedup": null,
+      "call_accuracy": 1.0,
+      "evaluated_cases": 3,
+      "execution_accuracy": 0.0,
+      "fast_p": {
+        "0": 0.0,
+        "1": 0.0,
+        "2": 0.0
+      },
+      "skipped_cases": 0,
+      "total_cases": 3
+    }
+  },
+  "tritonbench_starter": {
+    "gpt_5_4_direct": {
+      "average_peak_memory_mib": 467.81484375,
+      "average_runtime_ms": 3.6862942864187063,
+      "average_speedup": 1.0184711344300876,
+      "call_accuracy": 0.8571428571428571,
+      "evaluated_cases": 7,
+      "execution_accuracy": 0.7142857142857143,
+      "fast_p": {
+        "0": 0.7142857142857143,
+        "1": 0.14285714285714285,
+        "2": 0.0
+      },
+      "skipped_cases": 0,
+      "total_cases": 7
+    }
+  }
+}

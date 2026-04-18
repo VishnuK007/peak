@@ -1,0 +1,28 @@
+{
+  "compiled": true,
+  "correctness": true,
+  "error_message": null,
+  "error_type": null,
+  "ok": true,
+  "peak_memory_bytes": 243380224,
+  "raw": {
+    "bridge_returncode": 0,
+    "compiled": true,
+    "correctness": true,
+    "metadata": {
+      "baseline_backend": "torch_layer_norm"
+    },
+    "ok": true,
+    "peak_memory_bytes": 243380224,
+    "ref_runtime_ms": 0.19660800695419312,
+    "runtime_ms": 0.1730400025844574,
+    "skip_reason": null,
+    "skipped": false,
+    "speedup": 1.136199745826013
+  },
+  "ref_runtime_ms": 0.19660800695419312,
+  "runtime_ms": 0.1730400025844574,
+  "skip_reason": null,
+  "skipped": false,
+  "speedup": 1.136199745826013
+}

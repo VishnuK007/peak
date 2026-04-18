@@ -1,0 +1,77 @@
+{
+  "background": false,
+  "billing": {
+    "payer": "developer"
+  },
+  "completed_at": 1776541203,
+  "created_at": 1776541147,
+  "error": null,
+  "frequency_penalty": 0.0,
+  "id": "resp_07e3770453a6df7f0069e3dddbdb948197b51b141ff2fdacd1",
+  "incomplete_details": null,
+  "instructions": null,
+  "max_output_tokens": 20000,
+  "max_tool_calls": null,
+  "metadata": {},
+  "model": "gpt-5.4-2026-03-05",
+  "object": "response",
+  "output": [
+    {
+      "id": "rs_07e3770453a6df7f0069e3dddc3c74819789c664f653ca56fc",
+      "summary": [],
+      "type": "reasoning"
+    },
+    {
+      "content": [
+        {
+          "annotations": [],
+          "logprobs": [],
+          "text": "```python\nimport torch\n\ntry:\n    import triton\n    import triton.language as tl\n\n    _HAS_TRITON = True\nexcept Exception:\n    triton = None\n    tl = None\n    _HAS_TRITON = False\n\n\n_SUPPORTED_DTYPES = {\n    torch.float16,\n    torch.bfloat16,\n    torch.float32,\n}\n\n\nif _HAS_TRITON:\n    @triton.jit\n    def _exp_fwd_kernel(\n        x_ptr,\n        y_ptr,\n        n_elements,\n        BLOCK_SIZE: tl.constexpr,\n    ):\n        pid = tl.program_id(axis=0)\n        offsets = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)\n        mask = offsets < n_elements\n        x = tl.load(x_ptr + offsets, mask=mask, other=0).to(tl.float32)\n        y = tl.exp(x)\n        tl.store(y_ptr + offsets, y, mask=mask)\n\n    @triton.jit\n    def _exp_bwd_kernel(\n        dy_ptr,\n        y_ptr,\n        dx_ptr,\n        n_elements,\n        BLOCK_SIZE: tl.constexpr,\n    ):\n        pid = tl.program_id(axis=0)\n        offsets = pid * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)\n        mask = offsets < n_elements\n        dy = tl.load(dy_ptr + offsets, mask=mask, other=0).to(tl.float32)\n        y = tl.load(y_ptr + offsets, mask=mask, other=0).to(tl.float32)\n        dx = dy * y\n        tl.store(dx_ptr + offsets, dx, mask=mask)\n\n\ndef _can_use_triton(x: torch.Tensor) -> bool:\n    return (\n        _HAS_TRITON\n        and x.is_cuda\n        and x.dtype in _SUPPORTED_DTYPES\n    )\n\n\ndef _launch_exp_forward(x: torch.Tensor) -> torch.Tensor:\n    n_elements = x.numel()\n    if n_elements == 0:\n        return torch.empty_like(x)\n\n    x_flat = x.reshape(-1)\n    y_flat = torch.empty_like(x_flat)\n\n    BLOCK_SIZE = 1024\n    grid = (triton.cdiv(n_elements, BLOCK_SIZE),)\n    _exp_fwd_kernel[grid](\n        x_flat,\n        y_flat,\n        n_elements,\n        BLOCK_SIZE=BLOCK_SIZE,\n        num_warps=8,\n    )\n    return y_flat.view(x.shape)\n\n\ndef _launch_exp_backward(grad_output: torch.Tensor, output: torch.Tensor) -> torch.Tensor:\n    n_elements = grad_output.numel()\n    if n_elements == 0:\n        return torch.empty_like(grad_output)\n\n    dy_flat = grad_output.reshape(-1)\n    y_flat = output.reshape(-1)\n    dx_flat = torch.empty_like(dy_flat)\n\n    BLOCK_SIZE = 1024\n    grid = (triton.cdiv(n_elements, BLOCK_SIZE),)\n    _exp_bwd_kernel[grid](\n        dy_flat,\n        y_flat,\n        dx_flat,\n        n_elements,\n        BLOCK_SIZE=BLOCK_SIZE,\n        num_warps=8,\n    )\n    return dx_flat.view(grad_output.shape)\n\n\nclass _VectorExpFunction(torch.autograd.Function):\n    @staticmethod\n    def forward(ctx, x: torch.Tensor):\n        if _can_use_triton(x):\n            y = _launch_exp_forward(x)\n            ctx._use_triton = True\n            ctx.save_for_backward(y)\n            return y\n\n        y = torch.exp(x)\n        ctx._use_triton = False\n        ctx.save_for_backward(y)\n        return y\n\n    @staticmethod\n    def backward(ctx, grad_output: torch.Tensor):\n        (y,) = ctx.saved_tensors\n\n        if ctx._use_triton and _can_use_triton(grad_output) and _can_use_triton(y):\n            grad_input = _launch_exp_backward(grad_output, y)\n            return grad_input\n\n        return grad_output * y\n\n\ndef run(*inputs):\n    if len(inputs) < 1:\n        raise TypeError(\"run expected at least 1 input tensor\")\n\n    x = inputs[0]\n    output = _VectorExpFunction.apply(x)\n    return {\"output\": output}\n```",
+          "type": "output_text"
+        }
+      ],
+      "id": "msg_07e3770453a6df7f0069e3de09d21c819799feffe8b19d56c2",
+      "phase": "final_answer",
+      "role": "assistant",
+      "status": "completed",
+      "type": "message"
+    }
+  ],
+  "parallel_tool_calls": true,
+  "presence_penalty": 0.0,
+  "previous_response_id": null,
+  "prompt_cache_key": null,
+  "prompt_cache_retention": "in_memory",
+  "reasoning": {
+    "effort": "medium",
+    "summary": null
+  },
+  "safety_identifier": null,
+  "service_tier": "default",
+  "status": "completed",
+  "store": true,
+  "temperature": 1.0,
+  "text": {
+    "format": {
+      "type": "text"
+    },
+    "verbosity": "medium"
+  },
+  "tool_choice": "auto",
+  "tools": [],
+  "top_logprobs": 0,
+  "top_p": 0.98,
+  "truncation": "disabled",
+  "usage": {
+    "input_tokens": 1232,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 3555,
+    "output_tokens_details": {
+      "reasoning_tokens": 2667
+    },
+    "total_tokens": 4787
+  },
+  "user": null
+}
