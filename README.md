@@ -1,6 +1,6 @@
 # PEAK
 
-PEAK stands for Producing Efficient AI-centric Kernels. It is a greenfield final-project scaffold for 583: Advanced Compilers that reproduces the GEAK-style agent loop on NVIDIA GPUs, using Triton, TritonBench, KernelBench, and only the OpenAI API.
+PEAK stands for Producing Efficient AI-centric Kernels. It is a final-project for 583: Advanced Compilers that uses an agentic iterative loop on NVIDIA GPUs, using Triton, TritonBench, KernelBench, and only the OpenAI API.
 
 ## What is implemented
 
@@ -116,13 +116,3 @@ python3.11 scripts/setup_venv.py --skip-bootstrap-upgrade
 ```bash
 python3.11 scripts/setup_venv.py --profile local-nvidia --skip-gpu-smoke-test
 ```
-
-## Notes
-
-- The default model sweep now uses `gpt-4.1`, `gpt-5.4-mini`, `gpt-5.4`, and `gpt-5.3-codex`.
-- All bundled study configs now target `NVIDIA GeForce RTX 3070 Laptop GPU` by default.
-- `run-study` now prints progress immediately: config load, suite discovery, variant start/end, case start/end, iteration action, model call, evaluation, and summary write paths.
-- If no CUDA GPU is available in the current environment, PEAK skips the entire study run, records every case as skipped, and does not call the OpenAI API.
-- KernelBench evaluation is delegated to its upstream evaluation code through a bridge script.
-- TritonBench evaluation uses a PEAK bridge that loads TritonBench operators and compares generated `run(*inputs)` modules against the registered baseline backend.
-- Actual benchmark execution still requires a working NVIDIA CUDA environment and the upstream benchmark dependencies.
